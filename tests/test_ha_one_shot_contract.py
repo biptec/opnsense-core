@@ -72,6 +72,16 @@ class OneShotHASyncContract(unittest.TestCase):
         self.assertIn("ha_sync_callback($sync_item, 'sync_activate')", rc)
         self.assertEqual(rc.count("ha_sync_callback($sync_item, 'sync_activate')"), 1)
 
+    def test_normal_ha_operations_use_long_timeout_while_deferred_probe_stays_short(self):
+        client = (SRC / "etc/inc/XMLRPC_Client.inc").read_text()
+        self.assertIn("new SimpleXMLRPC_Client($synchronizeto, 240)", client)
+
+        rc = (SRC / "etc/rc.filter_synchronize").read_text()
+        self.assertIn("$timeout = $defer_peer_unavailable ? 5 : 240;", rc)
+        self.assertIn("new SimpleXMLRPC_Client($url,240)", rc)
+        self.assertIn("new SimpleXMLRPC_Client($synchronizeto, 240)", rc)
+        self.assertNotIn("opnsense_hasync_runtime_xmlrpc_timeout", rc)
+
     def test_deferred_sync_keeps_manual_target_strict(self):
         controller = (SRC / "opnsense/mvc/app/controllers/OPNsense/Core/Api/HasyncStatusController.php").read_text()
         self.assertIn("configdpRun('system ha deferred_enqueue'", controller)
@@ -119,7 +129,7 @@ class OneShotHASyncContract(unittest.TestCase):
         self.assertIn("curl_setopt($ch, CURLOPT_TIMEOUT, $this->timeout);", client)
 
         rc = (SRC / "etc/rc.filter_synchronize").read_text()
-        self.assertIn("$timeout = $defer_peer_unavailable ? 5 : 60;", rc)
+        self.assertIn("$timeout = $defer_peer_unavailable ? 5 : 240;", rc)
         self.assertIn("new SimpleXMLRPC_Client($url, $timeout)", rc)
         for error_name in (
             "CURLE_COULDNT_CONNECT",
