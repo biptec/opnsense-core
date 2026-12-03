@@ -116,7 +116,7 @@ function get_vip_config_section(): array
  */
 function carp_check_version($url, $username, $password, $debug = false, $defer_peer_unavailable = false)
 {
-    $timeout = $defer_peer_unavailable ? 5 : 60;
+    $timeout = $defer_peer_unavailable ? 5 : 240;
     $client = new SimpleXMLRPC_Client($url, $timeout);
     $client->debug = $debug;
     $client->setCredentials($username, $password);
@@ -259,7 +259,7 @@ function carp_sync_xml($url, $username, $password, $sections, $debug)
         }
     }
 
-    $client = new SimpleXMLRPC_Client($url,60);
+    $client = new SimpleXMLRPC_Client($url,240);
     $client->debug = $debug;
     $client->setCredentials($username, $password);
     if ($client->query('opnsense.restore_config_section', $transport_data)) {
@@ -492,7 +492,7 @@ if (!empty($config['hasync'])) {
         $sync_phases[] = $vip_syncitems;
     }
 
-    $client = new SimpleXMLRPC_Client($synchronizeto, 60);
+    $client = new SimpleXMLRPC_Client($synchronizeto, 240);
     $client->debug = $enable_debug;
     $client->setCredentials($username, $hasync['password']);
 

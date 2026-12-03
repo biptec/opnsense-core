@@ -81,7 +81,10 @@ function xmlrpc_execute($method, $params = [], $debug = false)
         }
 
         $username = empty($hasync['username']) ? "root" : $hasync['username'];
-        $client = new SimpleXMLRPC_Client($synchronizeto, 60);
+        // Keep ordinary HA RPCs on the long-lived 240-second budget used by
+        // the synchronization callers. The transport honors this value; only
+        // the explicit deferred peer-availability probe uses a shorter timeout.
+        $client = new SimpleXMLRPC_Client($synchronizeto, 240);
         $client->debug = $debug;
         $client->setCredentials($username, $hasync['password']);
         if ($client->query($method, $params)) {
