@@ -1,6 +1,7 @@
 <?php
 
 require_once(__DIR__ . "/../ha_sync_route_guard.inc");
+require_once(__DIR__ . "/../ha_sync_user_guard.inc");
 
 /*
  * Copyright (C) 2015-2025 Deciso B.V.
@@ -470,6 +471,21 @@ function restore_config_section_xmlrpc($new_config)
 
     // save old config
     $old_config = $config;
+
+    // SSO account mappings belong to this receiver. Sanitize mixed/stale
+    // sender payloads, fail on shared/local identity collisions, and rebuild
+    // the incoming users/groups view with receiver-local SSO state preserved.
+    $user_guard = ha_sync_prepare_sso_users_receiver($new_config, $config);
+    if ($user_guard['sender_users'] > 0 || $user_guard['sender_group_refs'] > 0 ||
+        $user_guard['local_users'] > 0 || $user_guard['local_group_refs'] > 0) {
+        log_msg(sprintf(
+            'HA XMLRPC filtered %d sender SSO users/%d refs; preserved %d receiver SSO users/%d refs',
+            $user_guard['sender_users'],
+            $user_guard['sender_group_refs'],
+            $user_guard['local_users'],
+            $user_guard['local_group_refs']
+        ), LOG_WARNING);
+    }
 
     // Native staticroutes is operator-selectable, but the local bootstrap
     // connected network is never an HA-owned destination. Keep any

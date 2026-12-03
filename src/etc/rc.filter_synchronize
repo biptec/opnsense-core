@@ -38,6 +38,7 @@ require_once("util.inc");
 require_once("interfaces.inc");
 require_once("XMLRPC_Client.inc");
 require_once(__DIR__ . "/inc/ha_sync_route_guard.inc");
+require_once(__DIR__ . "/inc/ha_sync_user_guard.inc");
 
 exit_on_bootup();
 
@@ -228,6 +229,17 @@ function carp_sync_xml($url, $username, $password, $sections, $debug)
 
     // remove items which may not be synced
     remove_nosync($transport_data);
+
+    // os-sso account mappings and their numeric group references are node-local.
+    // Filter only the copied transport payload; never mutate the live sender config.
+    $user_guard = ha_sync_filter_sso_users($transport_data);
+    if ($user_guard['users'] > 0 || $user_guard['group_refs'] > 0) {
+        log_msg(sprintf(
+            'HA XMLRPC excluded %d node-local SSO users and %d group membership references',
+            $user_guard['users'],
+            $user_guard['group_refs']
+        ), LOG_WARNING);
+    }
 
     // A route to the sender's own connected bootstrap CIDR must never be
     // exported as a peer route; it could blackhole receiver management.
