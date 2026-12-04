@@ -12,7 +12,7 @@ class HASsoUserGuardContract(unittest.TestCase):
         rc = (SRC / "etc/rc.filter_synchronize").read_text()
         self.assertIn('require_once(__DIR__ . "/inc/ha_sync_user_guard.inc")', rc)
         remove_pos = rc.index("remove_nosync($transport_data)")
-        guard_pos = rc.index("ha_sync_filter_sso_users($transport_data)")
+        guard_pos = rc.index("ha_sync_filter_sso_users($transport_data, $config)")
         query_pos = rc.index("$client->query('opnsense.restore_config_section'")
         self.assertLess(remove_pos, guard_pos)
         self.assertLess(guard_pos, query_pos)
@@ -36,6 +36,22 @@ class HASsoUserGuardContract(unittest.TestCase):
         self.assertIn("ha_sync_filter_group_member_uids", guard)
         self.assertIn("ha_sync_local_sso_group_memberships", guard)
         self.assertIn("array_merge($incoming_shared, $local_sso)", guard)
+
+    def test_guard_understands_new_account_stamps_storage(self):
+        guard = (SRC / "etc/inc/ha_sync_user_guard.inc").read_text()
+        rc = (SRC / "etc/rc.filter_synchronize").read_text()
+        legacy = (SRC / "etc/inc/xmlrpc/legacy.inc").read_text()
+        self.assertIn("OPNsense", guard)
+        self.assertIn("accounts", guard)
+        self.assertIn("@attributes", guard)
+        self.assertIn("ha_sync_sso_account_uids", guard)
+        self.assertIn("ha_sync_assert_sso_account_ownership_unambiguous", guard)
+        self.assertIn("ha_sync_filter_sso_account_records", guard)
+        self.assertIn("ha_sync_preserve_sso_account_records", guard)
+        self.assertIn("account_records", guard)
+        self.assertIn("ha_sync_filter_sso_users($transport_data, $config)", rc)
+        self.assertIn("sender_account_records", legacy)
+        self.assertIn("local_account_records", legacy)
 
 
 if __name__ == "__main__":

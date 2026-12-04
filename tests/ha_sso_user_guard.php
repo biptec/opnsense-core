@@ -36,6 +36,11 @@ function group(string $name, array $members): array
     return ['name' => $name, 'gid' => (string)(2000 + strlen($name)), 'member' => $members];
 }
 
+function sso_account(string $uid, array $stamps = ['sso_owned' => '1']): array
+{
+    return array_merge(['@attributes' => ['uid' => $uid]], $stamps);
+}
+
 // Sender: ordinary shared accounts remain authoritative; all SSO-owned rows
 // and every numeric reference to their local uids disappear from the payload.
 $sender = [
@@ -55,7 +60,7 @@ $sender = [
     ],
 ];
 $sender_result = ha_sync_filter_sso_users($sender);
-check_same(['users' => 3, 'group_refs' => 3], $sender_result, 'sender exclusion counts');
+check_same(['users' => 3, 'group_refs' => 3, 'account_records' => 0], $sender_result, 'sender exclusion counts');
 check_same([
     user('sysops', '1001'),
     user('router-hasync', '1002'),
@@ -154,11 +159,219 @@ check_throws(
     'incoming shared uid colliding with receiver SSO user fails closed'
 );
 
+// New os-sso AccountStamps representation: a user with no inline markers is
+// still node-local when OPNsense/SSO/accounts owns its uid. Sender-side user
+// filtering uses the live config even when the ordinary Users/Groups transport
+// does not carry the OPNsense.SSO subtree.
+$account_stamp_sender_live = [
+    'system' => [
+        'user' => [
+            user('sysops', '1001'),
+            user('alice-etna-new', '5001'),
+        ],
+        'group' => [
+            group('admins', ['1001', '5001']),
+        ],
+    ],
+    'OPNsense' => [
+        'SSO' => [
+            'settings' => ['enabled' => '1'],
+            'accounts' => [
+                'account' => sso_account('5001', [
+                    'sso_owned' => '1',
+                    'sso_subject' => 'keycloak|alice-new',
+                ]),
+            ],
+        ],
+    ],
+];
+$account_stamp_sender_payload = [
+    'system' => $account_stamp_sender_live['system'],
+];
+$account_stamp_sender_result = ha_sync_filter_sso_users(
+    $account_stamp_sender_payload,
+    $account_stamp_sender_live
+);
+check_same(
+    ['users' => 1, 'group_refs' => 1, 'account_records' => 0],
+    $account_stamp_sender_result,
+    'sender uses live AccountStamps ownership outside Users/Groups payload'
+);
+check_same(
+    [user('sysops', '1001')],
+    $account_stamp_sender_payload['system']['user'],
+    'new-style sender SSO user excluded without inline marker'
+);
+check_same(
+    ['1001'],
+    $account_stamp_sender_payload['system']['group'][0]['member'],
+    'new-style sender SSO membership excluded'
+);
+
+// If OPNsense.SSO itself is synchronized in the same HA operation, sender-local
+// account metadata must not become peer-authoritative, while settings stay.
+$account_stamp_sender_sso_payload = $account_stamp_sender_live;
+$account_stamp_sender_sso_result = ha_sync_filter_sso_users(
+    $account_stamp_sender_sso_payload,
+    $account_stamp_sender_live
+);
+check_same(
+    ['users' => 1, 'group_refs' => 1, 'account_records' => 1],
+    $account_stamp_sender_sso_result,
+    'sender excludes new-style SSO user, membership and account record'
+);
+check_same(
+    ['enabled' => '1'],
+    $account_stamp_sender_sso_payload['OPNsense']['SSO']['settings'],
+    'sender keeps synchronized SSO settings'
+);
+check_same(
+    false,
+    array_key_exists('accounts', $account_stamp_sender_sso_payload['OPNsense']['SSO']),
+    'sender removes node-local AccountStamps subtree from SSO payload'
+);
+
+// A record keyed by an already-shared uid is intrinsically ambiguous. Fail
+// closed instead of guessing which of the duplicate users the record owns.
+$account_stamp_collision_live = [
+    'system' => [
+        'user' => [
+            user('router-hasync', '5100'),
+            user('legacy-sso-shadow', '5100'),
+        ],
+        'group' => [],
+    ],
+    'OPNsense' => [
+        'SSO' => [
+            'accounts' => [
+                'account' => sso_account('5100', ['sso_owned' => '1']),
+            ],
+        ],
+    ],
+];
+$account_stamp_collision_payload = ['system' => $account_stamp_collision_live['system']];
+check_throws(
+    fn() => ha_sync_filter_sso_users($account_stamp_collision_payload, $account_stamp_collision_live),
+    'AccountStamps uid shared by multiple local users fails closed'
+);
+
+// Receiver-side new-style mapping: stale sender account metadata is removed,
+// the receiver's own user/membership/record survive, and sender SSO settings
+// remain authoritative.
+$new_style_local = [
+    'system' => [
+        'user' => [
+            user('sysops', '1001'),
+            user('alice-rigi-new', '6001', ['descr' => 'receiver new-style mapping']),
+        ],
+        'group' => [
+            group('admins', ['1001', '6001']),
+        ],
+    ],
+    'OPNsense' => [
+        'SSO' => [
+            'settings' => ['provider' => 'receiver-old'],
+            'accounts' => [
+                'account' => sso_account('6001', [
+                    'sso_owned' => '1',
+                    'sso_subject' => 'keycloak|alice-new',
+                ]),
+            ],
+        ],
+    ],
+];
+$new_style_incoming = [
+    'system' => [
+        'user' => [
+            user('sysops', '1001', ['descr' => 'sender authoritative']),
+            user('alice-etna-new', '7001'),
+        ],
+        'group' => [
+            group('admins', ['1001', '7001', '6001']),
+        ],
+    ],
+    'OPNsense' => [
+        'SSO' => [
+            'settings' => ['provider' => 'sender-new'],
+            'accounts' => [
+                'account' => sso_account('7001', [
+                    'sso_owned' => '1',
+                    'sso_subject' => 'keycloak|alice-new',
+                ]),
+            ],
+        ],
+    ],
+];
+$new_style_result = ha_sync_prepare_sso_users_receiver($new_style_incoming, $new_style_local);
+check_same(1, $new_style_result['sender_users'], 'receiver filters new-style sender SSO row');
+check_same(1, $new_style_result['sender_group_refs'], 'receiver filters new-style sender SSO membership');
+check_same(1, $new_style_result['sender_account_records'], 'receiver filters sender AccountStamps record');
+check_same(1, $new_style_result['local_users'], 'receiver preserves new-style local SSO user');
+check_same(1, $new_style_result['local_group_refs'], 'receiver preserves new-style local SSO membership');
+check_same(1, $new_style_result['local_account_records'], 'receiver preserves local AccountStamps record');
+check_same(
+    [
+        user('sysops', '1001', ['descr' => 'sender authoritative']),
+        $new_style_local['system']['user'][1],
+    ],
+    $new_style_incoming['system']['user'],
+    'receiver keeps sender shared row and local new-style SSO row'
+);
+check_same(
+    ['1001', '6001'],
+    $new_style_incoming['system']['group'][0]['member'],
+    'receiver restores only its local new-style SSO membership'
+);
+check_same(
+    ['provider' => 'sender-new'],
+    $new_style_incoming['OPNsense']['SSO']['settings'],
+    'receiver keeps sender-authoritative SSO settings'
+);
+check_same(
+    $new_style_local['OPNsense']['SSO']['accounts'],
+    $new_style_incoming['OPNsense']['SSO']['accounts'],
+    'receiver replaces sender AccountStamps with local records'
+);
+
+$new_style_repeat = $new_style_incoming;
+ha_sync_prepare_sso_users_receiver($new_style_repeat, $new_style_local);
+check_same($new_style_incoming, $new_style_repeat, 'new-style receiver guard is idempotent');
+
+// The plugin may synchronize OPNsense.SSO as its own HA item without the
+// Users/Groups section. That path must still discard sender account metadata and
+// preserve receiver-local records without inventing user/group work.
+$sso_only = [
+    'OPNsense' => [
+        'SSO' => [
+            'settings' => ['provider' => 'sender-only'],
+            'accounts' => [
+                'account' => sso_account('7001', ['sso_owned' => '1']),
+            ],
+        ],
+    ],
+];
+$sso_only_result = ha_sync_prepare_sso_users_receiver($sso_only, $new_style_local);
+check_same(0, $sso_only_result['sender_users'], 'SSO-only sync has no sender user rows');
+check_same(1, $sso_only_result['sender_account_records'], 'SSO-only sync filters sender account record');
+check_same(0, $sso_only_result['local_users'], 'SSO-only sync does not report user preservation');
+check_same(1, $sso_only_result['local_account_records'], 'SSO-only sync preserves local account record');
+check_same(['provider' => 'sender-only'], $sso_only['OPNsense']['SSO']['settings'],
+    'SSO-only sync keeps sender settings');
+check_same($new_style_local['OPNsense']['SSO']['accounts'], $sso_only['OPNsense']['SSO']['accounts'],
+    'SSO-only sync restores local AccountStamps subtree');
+
 // Unrelated payloads are untouched.
 $routes = ['staticroutes' => ['route' => [['network' => '203.0.113.0/24']]]];
 $before = $routes;
 check_same(
-    ['sender_users' => 0, 'sender_group_refs' => 0, 'local_users' => 0, 'local_group_refs' => 0],
+    [
+        'sender_users' => 0,
+        'sender_group_refs' => 0,
+        'sender_account_records' => 0,
+        'local_users' => 0,
+        'local_group_refs' => 0,
+        'local_account_records' => 0,
+    ],
     ha_sync_prepare_sso_users_receiver($routes, $local),
     'unrelated receiver payload has zero user work'
 );
