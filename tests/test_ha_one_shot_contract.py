@@ -59,6 +59,22 @@ class OneShotHASyncContract(unittest.TestCase):
         self.assertIn("$timeout = $defer_peer_unavailable ? 5 : 240;", rc)
         self.assertIn("new SimpleXMLRPC_Client($synchronizeto, 240);", rc)
 
+    def test_selective_sync_uses_terminal_machine_status_after_diagnostics(self):
+        handler = (SRC / "opnsense/scripts/system/ha_xmlrpc_exec.php").read_text()
+        deferred = (SRC / "opnsense/scripts/system/ha_deferred_sync.php").read_text()
+        rc = (SRC / "etc/rc.filter_synchronize").read_text()
+
+        for source in (handler, deferred):
+            self.assertIn("function hasync_configd_terminal_status(string $output): string", source)
+            self.assertIn("preg_split('/\\R/', rtrim($output))", source)
+            self.assertIn("return trim((string)$lines[count($lines) - 1]);", source)
+            self.assertIn("hasync_configd_terminal_status($output)", source)
+
+        self.assertIn("if ($result !== 'ok')", handler)
+        self.assertIn("if ($result === 'ok')", deferred)
+        self.assertIn("elseif ($result === 'peer_unavailable')", deferred)
+        self.assertEqual(rc.count('echo rtrim($client->getDetails()) . "\\n";'), 3)
+
     def test_virtualip_is_always_the_final_sync_phase(self):
         rc = (SRC / "etc/rc.filter_synchronize").read_text()
         self.assertIn("$pre_vip_syncitems = $selected_syncitems;", rc)

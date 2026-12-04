@@ -132,7 +132,7 @@ function carp_check_version($url, $username, $password, $debug = false, $defer_p
         }
         if (!$defer_peer_unavailable) {
             // print communication details on failure for legacy/manual callers
-            echo $client->getDetails();
+            echo rtrim($client->getDetails()) . "\n";
         }
         return $peer_unavailable ? 'peer_unavailable' : 'failed';
     }
@@ -268,7 +268,7 @@ function carp_sync_xml($url, $username, $password, $sections, $debug)
         // propagate error to log
         log_msg("An error occurred while attempting XMLRPC sync with username {$username} and {$url} " . $client->error, LOG_ERR);
         // print communication details on failure
-        echo $client->getDetails();
+        echo rtrim($client->getDetails()) . "\n";
         return false;
     }
 
@@ -518,7 +518,7 @@ if (!empty($config['hasync'])) {
                 // propagate error to log
                 log_msg("An error occurred while attempting XMLRPC sync with username {$username} and {$url} " . $client->error, LOG_ERR);
                 // print communication details on failure
-                echo $client->getDetails();
+                echo rtrim($client->getDetails()) . "\n";
                 return false;
             }
 
