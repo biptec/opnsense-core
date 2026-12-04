@@ -39,6 +39,15 @@ use OPNsense\Core\Backend;
 // bounded, but long enough to outlive that inner request plus local overhead.
 const HASYNC_CONFIGD_SYNC_TIMEOUT = 300;
 
+function hasync_configd_terminal_status(string $output): string
+{
+    $lines = preg_split('/\R/', rtrim($output));
+    if (!is_array($lines) || count($lines) === 0) {
+        return '';
+    }
+    return trim((string)$lines[count($lines) - 1]);
+}
+
 $action = $argv[1] ?? '';
 $service = $argv[2] ?? '';
 $service_id = $argv[3] ?? '';
@@ -88,20 +97,21 @@ try {
                         $service_id !== $allowed) {
                         throw new \InvalidArgumentException('one-shot target must be the configured HA pfsync peer');
                     }
-                    $result = trim((new Backend())->configdpRun(
+                    $output = (new Backend())->configdpRun(
                         'filter sync_peer',
                         [$service, $service_id],
                         false,
                         HASYNC_CONFIGD_SYNC_TIMEOUT
-                    ));
+                    );
                 } else {
-                    $result = trim((new Backend())->configdpRun(
+                    $output = (new Backend())->configdpRun(
                         'filter sync_selected',
                         [$service],
                         false,
                         HASYNC_CONFIGD_SYNC_TIMEOUT
-                    ));
+                    );
                 }
+                $result = hasync_configd_terminal_status($output);
                 if ($result !== 'ok') {
                     throw new \RuntimeException('selective HA configuration synchronization failed');
                 }

@@ -37,6 +37,15 @@ const HASYNC_DEFERRED_LOCK = '/var/run/hasync_deferred.lock';
 // this outer bound only prevents configd from abandoning a valid long sync.
 const HASYNC_CONFIGD_SYNC_TIMEOUT = 300;
 
+function hasync_configd_terminal_status(string $output): string
+{
+    $lines = preg_split('/\R/', rtrim($output));
+    if (!is_array($lines) || count($lines) === 0) {
+        return '';
+    }
+    return trim((string)$lines[count($lines) - 1]);
+}
+
 function hasync_deferred_items(string $value): array
 {
     $items = array_values(array_unique(array_filter(array_map('trim', explode(',', $value)))));
@@ -130,12 +139,13 @@ try {
         exit;
     }
 
-    $result = trim((new Backend())->configdpRun(
+    $output = (new Backend())->configdpRun(
         'filter sync_deferred',
         [implode(',', $pending)],
         false,
         HASYNC_CONFIGD_SYNC_TIMEOUT
-    ));
+    );
+    $result = hasync_configd_terminal_status($output);
     if ($result === 'ok') {
         hasync_deferred_store([]);
         hasync_deferred_response(['status' => 'ok', 'items' => $pending, 'deferred' => false]);
