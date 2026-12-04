@@ -27,9 +27,17 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+require_once('script/load_phalcon.php');
 require_once 'config.inc';
 require_once 'util.inc';
 require_once 'XMLRPC_Client.inc';
+
+use OPNsense\Core\Backend;
+
+// The configd call wraps a full selective sync whose inner XMLRPC request may
+// legitimately use the 240-second normal HA timeout. Keep the outer wait
+// bounded, but long enough to outlive that inner request plus local overhead.
+const HASYNC_CONFIGD_SYNC_TIMEOUT = 300;
 
 $action = $argv[1] ?? '';
 $service = $argv[2] ?? '';
@@ -80,9 +88,19 @@ try {
                         $service_id !== $allowed) {
                         throw new \InvalidArgumentException('one-shot target must be the configured HA pfsync peer');
                     }
-                    $result = trim(configdp_run('filter sync_peer', [$service, $service_id]));
+                    $result = trim((new Backend())->configdpRun(
+                        'filter sync_peer',
+                        [$service, $service_id],
+                        false,
+                        HASYNC_CONFIGD_SYNC_TIMEOUT
+                    ));
                 } else {
-                    $result = trim(configdp_run('filter sync_selected', [$service]));
+                    $result = trim((new Backend())->configdpRun(
+                        'filter sync_selected',
+                        [$service],
+                        false,
+                        HASYNC_CONFIGD_SYNC_TIMEOUT
+                    ));
                 }
                 if ($result !== 'ok') {
                     throw new \RuntimeException('selective HA configuration synchronization failed');
