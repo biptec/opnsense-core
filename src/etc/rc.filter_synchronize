@@ -232,12 +232,13 @@ function carp_sync_xml($url, $username, $password, $sections, $debug)
 
     // os-sso account mappings and their numeric group references are node-local.
     // Filter only the copied transport payload; never mutate the live sender config.
-    $user_guard = ha_sync_filter_sso_users($transport_data);
-    if ($user_guard['users'] > 0 || $user_guard['group_refs'] > 0) {
+    $user_guard = ha_sync_filter_sso_users($transport_data, $config);
+    if ($user_guard['users'] > 0 || $user_guard['group_refs'] > 0 || $user_guard['account_records'] > 0) {
         log_msg(sprintf(
-            'HA XMLRPC excluded %d node-local SSO users and %d group membership references',
+            'HA XMLRPC excluded %d node-local SSO users, %d group membership references and %d account records',
             $user_guard['users'],
-            $user_guard['group_refs']
+            $user_guard['group_refs'],
+            $user_guard['account_records']
         ), LOG_WARNING);
     }
 
