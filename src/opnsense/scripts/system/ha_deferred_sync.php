@@ -33,6 +33,9 @@ use OPNsense\Core\Backend;
 
 const HASYNC_DEFERRED_STATE = '/var/db/hasync_deferred.json';
 const HASYNC_DEFERRED_LOCK = '/var/run/hasync_deferred.lock';
+// Peer-unavailable detection remains the child sync's explicit 5-second probe;
+// this outer bound only prevents configd from abandoning a valid long sync.
+const HASYNC_CONFIGD_SYNC_TIMEOUT = 300;
 
 function hasync_deferred_items(string $value): array
 {
@@ -127,7 +130,12 @@ try {
         exit;
     }
 
-    $result = trim((new Backend())->configdpRun('filter sync_deferred', [implode(',', $pending)]));
+    $result = trim((new Backend())->configdpRun(
+        'filter sync_deferred',
+        [implode(',', $pending)],
+        false,
+        HASYNC_CONFIGD_SYNC_TIMEOUT
+    ));
     if ($result === 'ok') {
         hasync_deferred_store([]);
         hasync_deferred_response(['status' => 'ok', 'items' => $pending, 'deferred' => false]);

@@ -29,7 +29,8 @@ class OneShotHASyncContract(unittest.TestCase):
         self.assertIn("[sync_peer]", actions)
         self.assertIn("parameters:syncitems=%s peertarget=%s restart_services", actions)
         handler = (SRC / "opnsense/scripts/system/ha_xmlrpc_exec.php").read_text()
-        self.assertIn("configdp_run('filter sync_peer', [$service, $service_id])", handler)
+        self.assertIn("configdpRun(", handler)
+        self.assertIn("'filter sync_peer'", handler)
         controller = (SRC / "opnsense/mvc/app/controllers/OPNsense/Core/Api/HasyncStatusController.php").read_text()
         self.assertIn("public function peerAction()", controller)
         self.assertIn("public function syncAction()", controller)
@@ -38,6 +39,25 @@ class OneShotHASyncContract(unittest.TestCase):
         self.assertIn("one_shot_sync_target", view)
         self.assertIn("one_shot_sync_items", view)
         self.assertIn("ajaxCall('/api/core/hasync_status/sync', {items: items, target: target}", view)
+
+    def test_outer_configd_wait_outlives_inner_ha_xmlrpc_timeout(self):
+        handler = (SRC / "opnsense/scripts/system/ha_xmlrpc_exec.php").read_text()
+        self.assertIn("const HASYNC_CONFIGD_SYNC_TIMEOUT = 300;", handler)
+        self.assertIn("use OPNsense\\Core\\Backend;", handler)
+        self.assertIn("'filter sync_peer'", handler)
+        self.assertIn("'filter sync_selected'", handler)
+        self.assertGreaterEqual(handler.count("HASYNC_CONFIGD_SYNC_TIMEOUT"), 3)
+        self.assertNotIn("configdp_run('filter sync_peer'", handler)
+        self.assertNotIn("configdp_run('filter sync_selected'", handler)
+
+        deferred = (SRC / "opnsense/scripts/system/ha_deferred_sync.php").read_text()
+        self.assertIn("const HASYNC_CONFIGD_SYNC_TIMEOUT = 300;", deferred)
+        self.assertIn("'filter sync_deferred'", deferred)
+        self.assertGreaterEqual(deferred.count("HASYNC_CONFIGD_SYNC_TIMEOUT"), 2)
+
+        rc = (SRC / "etc/rc.filter_synchronize").read_text()
+        self.assertIn("$timeout = $defer_peer_unavailable ? 5 : 240;", rc)
+        self.assertIn("new SimpleXMLRPC_Client($synchronizeto, 240);", rc)
 
     def test_virtualip_is_always_the_final_sync_phase(self):
         rc = (SRC / "etc/rc.filter_synchronize").read_text()
@@ -112,7 +132,8 @@ class OneShotHASyncContract(unittest.TestCase):
         self.assertIn("!unlink(HASYNC_DEFERRED_STATE)", helper)
         self.assertIn("require_once('script/load_phalcon.php')", helper)
         self.assertIn("use OPNsense\\Core\\Backend;", helper)
-        self.assertIn("(new Backend())->configdpRun('filter sync_deferred'", helper)
+        self.assertIn("(new Backend())->configdpRun(", helper)
+        self.assertIn("'filter sync_deferred'", helper)
         self.assertNotIn("configdp_run(", helper)
         self.assertIn("$result === 'peer_unavailable'", helper)
         self.assertIn("hasync_deferred_store([])", helper)
