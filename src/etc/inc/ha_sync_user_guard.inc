@@ -54,6 +54,10 @@ function ha_sync_sso_account_rows(array $config): array
         return [];
     }
     $accounts = $config['OPNsense']['SSO']['accounts'];
+    // The configuration parser represents an empty <accounts/> as an empty string.
+    if ($accounts === '') {
+        return [];
+    }
     if (!is_array($accounts)) {
         throw new RuntimeException('invalid HA SSO accounts container');
     }
