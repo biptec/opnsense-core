@@ -454,6 +454,28 @@ function ha_xmlrpc_apply_receiver_carp_skew(array &$incoming, array $local): voi
 }
 
 /**
+ * interface_vip_bring_down() deletes by device and IP, even if the
+ * replacement has a different VHID, prefix length, priority or VMAC.
+ * Never remove an address still present in the merged configuration.
+ */
+function ha_xmlrpc_obsolete_vips(array $previous, array $current): array
+{
+    $live = [];
+    foreach ($current as $vip) {
+        if (in_array($vip['mode'] ?? '', ['carp', 'ipalias'], true)) {
+            $live[$vip['interface']][inet_pton($vip['subnet'])] = true;
+        }
+    }
+    foreach ($previous as $key => $vip) {
+        if (in_array($vip['mode'] ?? '', ['carp', 'ipalias'], true) &&
+            isset($live[$vip['interface']][inet_pton($vip['subnet'])])) {
+            unset($previous[$key]);
+        }
+    }
+    return $previous;
+}
+
+/**
  * restore config section
  * @param $new_config
  * @return bool
@@ -593,7 +615,7 @@ function restore_config_section_xmlrpc($new_config)
         }
 
         // remove old (carp/ipalias-with-vhid) virtual ip's
-        foreach ($oldvips as $oldvip) {
+        foreach (ha_xmlrpc_obsolete_vips($oldvips, $config['virtualip']['vip'] ?? []) as $oldvip) {
             if (($oldvip['mode'] ?? '') === 'proxyarp' && !empty($oldvip['interface'])) {
                 $proxyarp_interfaces[$oldvip['interface']] = true;
             }
