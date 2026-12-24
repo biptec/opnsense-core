@@ -40,6 +40,7 @@ function xmlrpc_publishable_legacy()
     $publish = [
        'filter_configure_xmlrpc',
        'firmware_version_xmlrpc',
+       'hasync_pending_xmlrpc',
        'restore_config_section_xmlrpc',
     ];
 
@@ -174,10 +175,17 @@ function merge_config_attributes(&$cnf_source, &$cnf_dest, $path = '')
 function firmware_version_xmlrpc()
 {
     return [
+        'hasync_pending' => hasync_pending_xmlrpc(),
         'base' => ['version' => shell_safe('opnsense-version -v base')],
         'firmware' => ['version' => shell_safe('opnsense-version -v core')],
         'kernel' => ['version' => shell_safe('opnsense-version -v kernel')],
     ];
+}
+
+/** A pending snapshot stays present until the entire sync has succeeded. */
+function hasync_pending_xmlrpc(): bool
+{
+    return is_file('/var/db/hasync_deferred.json');
 }
 
 function ha_xmlrpc_config_rows($value)
