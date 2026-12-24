@@ -432,6 +432,16 @@ function ha_xmlrpc_apply_receiver_carp_skew(array &$incoming, array $local): voi
         }
     }
     foreach ($incoming['virtualip']['vip'] as &$vip) {
+        // A sender increments advskew on all VHID entries, including
+        // aliases. Only the CARP parent owns the priority. Re-adding an
+        // otherwise unchanged alias forces its active VHID through INIT.
+        if (is_array($vip) && ($vip['mode'] ?? '') === 'ipalias' && !empty($vip['vhid'])) {
+            $key = get_unique_vip_key($vip);
+            if (isset($currentByKey[$key])) {
+                $vip['advskew'] = $currentByKey[$key]['advskew'] ?? '';
+            }
+            continue;
+        }
         if (!is_array($vip) || ($vip['mode'] ?? '') !== 'carp' || empty($vip['vhid'])) {
             continue;
         }

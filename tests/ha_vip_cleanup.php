@@ -22,3 +22,11 @@ if (ha_xmlrpc_obsolete_vips($old, [
     throw new Exception('Moved and renumbered addresses must be removed');
 }
 echo "VIP cleanup passed\n";
+
+$alias['subnet_bits'] = '128';
+$config = ['virtualip' => ['vip' => [$alias]]];
+$incoming = ['virtualip' => ['vip' => [array_replace($alias, ['advskew' => '200'])]]];
+ha_xmlrpc_apply_receiver_carp_skew($incoming, $config);
+if ($incoming !== $config) {
+    throw new Exception('Reverse synchronization must not change the priority of a local alias');
+}
