@@ -40,6 +40,7 @@ function xmlrpc_publishable_legacy()
     $publish = [
        'filter_configure_xmlrpc',
        'firmware_version_xmlrpc',
+       'hasync_pending_xmlrpc',
        'restore_config_section_xmlrpc',
     ];
 
@@ -174,10 +175,17 @@ function merge_config_attributes(&$cnf_source, &$cnf_dest, $path = '')
 function firmware_version_xmlrpc()
 {
     return [
+        'hasync_pending' => hasync_pending_xmlrpc(),
         'base' => ['version' => shell_safe('opnsense-version -v base')],
         'firmware' => ['version' => shell_safe('opnsense-version -v core')],
         'kernel' => ['version' => shell_safe('opnsense-version -v kernel')],
     ];
+}
+
+/** A pending snapshot stays present until the entire sync has succeeded. */
+function hasync_pending_xmlrpc(): bool
+{
+    return is_file('/var/db/hasync_deferred.json');
 }
 
 function ha_xmlrpc_config_rows($value)
@@ -432,6 +440,16 @@ function ha_xmlrpc_apply_receiver_carp_skew(array &$incoming, array $local): voi
         }
     }
     foreach ($incoming['virtualip']['vip'] as &$vip) {
+        // A sender increments advskew on all VHID entries, including
+        // aliases. Only the CARP parent owns the priority. Re-adding an
+        // otherwise unchanged alias forces its active VHID through INIT.
+        if (is_array($vip) && ($vip['mode'] ?? '') === 'ipalias' && !empty($vip['vhid'])) {
+            $key = get_unique_vip_key($vip);
+            if (isset($currentByKey[$key])) {
+                $vip['advskew'] = $currentByKey[$key]['advskew'] ?? '';
+            }
+            continue;
+        }
         if (!is_array($vip) || ($vip['mode'] ?? '') !== 'carp' || empty($vip['vhid'])) {
             continue;
         }
@@ -451,6 +469,28 @@ function ha_xmlrpc_apply_receiver_carp_skew(array &$incoming, array $local): voi
         }
     }
     unset($vip);
+}
+
+/**
+ * interface_vip_bring_down() deletes by device and IP, even if the
+ * replacement has a different VHID, prefix length, priority or VMAC.
+ * Never remove an address still present in the merged configuration.
+ */
+function ha_xmlrpc_obsolete_vips(array $previous, array $current): array
+{
+    $live = [];
+    foreach ($current as $vip) {
+        if (in_array($vip['mode'] ?? '', ['carp', 'ipalias'], true)) {
+            $live[$vip['interface']][inet_pton($vip['subnet'])] = true;
+        }
+    }
+    foreach ($previous as $key => $vip) {
+        if (in_array($vip['mode'] ?? '', ['carp', 'ipalias'], true) &&
+            isset($live[$vip['interface']][inet_pton($vip['subnet'])])) {
+            unset($previous[$key]);
+        }
+    }
+    return $previous;
 }
 
 /**
@@ -593,7 +633,7 @@ function restore_config_section_xmlrpc($new_config)
         }
 
         // remove old (carp/ipalias-with-vhid) virtual ip's
-        foreach ($oldvips as $oldvip) {
+        foreach (ha_xmlrpc_obsolete_vips($oldvips, $config['virtualip']['vip'] ?? []) as $oldvip) {
             if (($oldvip['mode'] ?? '') === 'proxyarp' && !empty($oldvip['interface'])) {
                 $proxyarp_interfaces[$oldvip['interface']] = true;
             }

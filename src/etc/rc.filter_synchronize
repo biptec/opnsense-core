@@ -142,6 +142,14 @@ function carp_check_version($url, $username, $password, $debug = false, $defer_p
         return 'failed';
     }
 
+    // Two queued writers indicate a partition or an out-of-band edit.
+    // Never silently overwrite the other snapshot. An operator can still
+    // reconcile explicitly after inspecting both sides.
+    if ($defer_peer_unavailable && !empty($remote_version['hasync_pending'])) {
+        log_msg("Automatic HA synchronization refused: both peers have pending changes", LOG_ERR);
+        return 'failed';
+    }
+
     return 'ok';
 }
 
@@ -374,6 +382,14 @@ if (!empty($config['hasync'])) {
                 }
             }
         }
+    }
+
+    // The automatic Terraform barrier follows the writer. Rigi normally
+    // has no outbound target. Reuse the validated, process-local peer for
+    // its queued snapshot, also when cron replays it after a role change.
+    if ($defer_peer_unavailable && $requested_syncitems !== null &&
+        $one_shot_target === null && empty($hasync['synchronizetoip'])) {
+        $one_shot_target = trim((string)($hasync['pfsyncpeerip'] ?? ''));
     }
 
     // A secondary can initiate configuration synchronization only to its

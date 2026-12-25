@@ -26,6 +26,15 @@ function check_throws(callable $callable, string $description): void
     exit(1);
 }
 
+$empty_accounts = ['OPNsense' => ['SSO' => ['accounts' => '']]];
+check_same([], ha_sync_sso_account_uids($empty_accounts), 'empty XML accounts element has no owners');
+foreach ([null, false, 0, '0', 'not-an-account'] as $malformed) {
+    check_throws(
+        fn() => ha_sync_sso_account_uids(['OPNsense' => ['SSO' => ['accounts' => $malformed]]]),
+        'reject malformed account containers'
+    );
+}
+
 function user(string $name, string $uid, array $extra = []): array
 {
     return array_merge(['name' => $name, 'uid' => $uid], $extra);
