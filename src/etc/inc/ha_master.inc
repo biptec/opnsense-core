@@ -26,6 +26,8 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+require_once __DIR__ . '/ha_request.inc';
+
 function ha_valid_instance(string $instance): bool
 {
     return preg_match('/^vlan[0-9]{1,4}-([1-9][0-9]{0,2})$/D', $instance, $matches)
@@ -63,7 +65,12 @@ function ha_writer_current(array $config): bool
     $port = (int)($config['system']['webgui']['port'] ?? 0) ?: 443;
     $client = new SimpleXMLRPC_Client("https://{$host}:{$port}/xmlrpc.php", 1);
     $client->setCredentials($ha['username'], $ha['password']);
-    if ($client->query('opnsense.hasync_pending')) {
+    if ($client->query('opnsense.hasync_pending', is_file(HA_LOCAL_QUEUE))) {
+        if ($client->getResponse() === true) {
+            // A preempting owner may be stale. Keep it out of the writer pool
+            // until the prior writer has replayed its queued snapshot.
+            ha_request_wake();
+        }
         return $client->getResponse() === false;
     }
     return in_array($client->curl_error_code, [CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT], true);

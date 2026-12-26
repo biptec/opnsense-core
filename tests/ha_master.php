@@ -1,6 +1,17 @@
 <?php
 require_once __DIR__ . '/../src/etc/inc/ha_master.inc';
 
+class TestBackend
+{
+    public static int $requests = 0;
+    public function configdpRun($event, $args, $detach)
+    {
+        assert($event === 'system ha exec' && $args === ['request_sync', 'pending', ''] && $detach);
+        self::$requests++;
+    }
+}
+class_alias(TestBackend::class, 'OPNsense\Core\Backend');
+
 class SimpleXMLRPC_Client
 {
     public static $failure = 0;
@@ -45,6 +56,7 @@ $cfg = ['hasync' => ['pfsyncpeerip' => '192.0.2.2', 'username' => 'sync', 'passw
 assert(ha_writer_current($cfg));
 SimpleXMLRPC_Client::$pending = true;
 assert(!ha_writer_current($cfg));
+assert(TestBackend::$requests === 1);
 SimpleXMLRPC_Client::$pending = 'Authentication failed';
 assert(!ha_writer_current($cfg));
 SimpleXMLRPC_Client::$failure = CURLE_COULDNT_CONNECT;

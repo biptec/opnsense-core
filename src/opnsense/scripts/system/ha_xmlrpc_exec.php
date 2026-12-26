@@ -31,6 +31,7 @@ require_once('script/load_phalcon.php');
 require_once 'config.inc';
 require_once 'util.inc';
 require_once 'XMLRPC_Client.inc';
+require_once 'ha_request.inc';
 
 use OPNsense\Core\Backend;
 
@@ -87,6 +88,15 @@ try {
             $config['hasync']['local_endpoint_carp_advskew'] = $service;
             write_config('Set node-local endpoint CARP advskew');
             echo json_encode(['status' => 'ok', 'value' => $service]);
+            break;
+        case 'requested_sync':
+            if ($service_id !== ha_request_peer($config['hasync'] ?? [])) {
+                throw new RuntimeException('HA peer changed');
+            }
+            echo json_encode(ha_request_push($service, $config['hasync']));
+            break;
+        case 'request_sync':
+            echo json_encode(ha_request_run($service));
             break;
         case 'exec_sync':
             if ($service !== '') {

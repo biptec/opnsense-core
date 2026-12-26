@@ -154,6 +154,17 @@ class HasyncStatusController extends ApiControllerBase
         ];
     }
 
+    /** Bootstrap through the local router only. No caller-supplied target. */
+    public function receiveAction()
+    {
+        if (!$this->request->isPost()) {
+            return ['status' => 'failed'];
+        }
+        $this->throwReadOnly();
+        $result = (new Backend())->configdpRun('system ha exec', ['request_sync', 'network', ''], false, 675);
+        return json_decode($result, true) ?: ['status' => 'failed'];
+    }
+
     public function syncAction()
     {
         $items = $this->request->getPost('items');

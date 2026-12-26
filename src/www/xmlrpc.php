@@ -44,7 +44,11 @@ function http_basic_auth($http_auth_header)
             $username = authenticate_user($userinfo[0], $userinfo[1]);
             if ($username !== false) {
                 $aclObj = new \OPNsense\Core\ACL();
-                return $aclObj->isPageAccessible($username, '/xmlrpc.php');
+                if ($aclObj->isPageAccessible($username, '/xmlrpc.php')) {
+                    $GLOBALS['ha_authenticated_user'] = $username;
+                    return true;
+                }
+                return false;
             }
         }
     }
