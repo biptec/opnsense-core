@@ -29,4 +29,12 @@ foreach (['network', 'tls'] as $mode) {
         assert($error->getMessage() === 'required HA sections are disabled');
     }
 }
+require_once __DIR__ . '/../src/etc/inc/XMLRPC_Client.inc';
+$client = new SimpleXMLRPC_Client('https://192.0.2.1:443/xmlrpc.php');
+$message = new ReflectionProperty($client, 'message');
+assert(!$client->methodNotFound());
+foreach ([[-32601, 'fault', true], [-32602, 'fault', false], [401, 'fault', false], [-32601, 'methodResponse', false]] as [$code, $type, $expected]) {
+    $message->setValue($client, (object)['messageType' => $type, 'faultCode' => $code]);
+    assert($client->methodNotFound() === $expected);
+}
 echo "HA peer request tests passed\n";

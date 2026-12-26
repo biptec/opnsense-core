@@ -150,6 +150,10 @@ function ha_request_receive(string $mode): array
     $client = new SimpleXMLRPC_Client("https://{$host}:{$port}/xmlrpc.php", 660);
     $client->setCredentials($ha['username'], $ha['password']);
     if (!$client->query('opnsense.hasync_request', $mode)) {
+        if ($client->methodNotFound()) {
+            // A legacy MASTER can still push via the existing WebUI.
+            return ['status' => 'legacy'];
+        }
         // A timeout after sending the request is ambiguous. Never declare a
         // partially transferred configuration to be a standalone installation.
         if ($client->curl_error_code === CURLE_COULDNT_CONNECT) {
@@ -233,7 +237,11 @@ function ha_request_run(string $mode): array
             }
             ha_request_set_stage('network');
             $reply = ha_request_receive('network');
-            if (in_array($reply['status'], ['no_master', 'offline'], true) && $stage !== 'network') {
+            if ($reply['status'] === 'legacy' && !in_array($stage, ['network', 'tls'], true)) {
+                ha_request_set_stage('');
+                return $reply;
+            }
+            if (in_array($reply['status'], ['no_master', 'offline'], true) && !in_array($stage, ['network', 'tls'], true)) {
                 ha_request_set_stage($stage === 'ready' ? 'ready' : 'waiting');
             }
             if ($reply['status'] !== 'sent') {
