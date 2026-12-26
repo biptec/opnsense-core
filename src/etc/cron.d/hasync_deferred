@@ -1,5 +1,1 @@
-SHELL=/bin/sh
-PATH=/etc:/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin
-MAILTO=
-
-* * * * * root /usr/local/sbin/configctl -d system ha deferred_reconcile
+# Superseded by XML-RPC peer notification. Overwrite the previous cron job on upgrade.
