@@ -145,6 +145,9 @@ function carp_check_version($url, $username, $password, $debug = false, $defer_p
     // Two queued writers indicate a partition or an out-of-band edit.
     // Never silently overwrite the other snapshot. An operator can still
     // reconcile explicitly after inspecting both sides.
+    if ($defer_peer_unavailable && !empty($remote_version['hasync_installing'])) {
+        return 'peer_unavailable';
+    }
     if ($defer_peer_unavailable && !empty($remote_version['hasync_pending'])) {
         log_msg("Automatic HA synchronization refused: both peers have pending changes", LOG_ERR);
         return 'failed';

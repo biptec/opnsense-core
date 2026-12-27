@@ -157,7 +157,7 @@ class OneShotHASyncContract(unittest.TestCase):
         self.assertNotIn("endpoint", helper)
 
         cron = (SRC / "etc/cron.d/hasync_deferred").read_text()
-        self.assertIn("configctl -d system ha deferred_reconcile", cron)
+        self.assertNotIn("configctl -d system ha deferred_reconcile", cron)
 
     def test_peer_unavailable_is_typed_without_hiding_tls_or_auth_errors(self):
         client = (SRC / "etc/inc/XMLRPC_Client.inc").read_text()

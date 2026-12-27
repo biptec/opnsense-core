@@ -191,6 +191,7 @@ class SimpleXMLRPC_Client
     {
         /* XXX: xmlrpc is legacy, callers always import legacy config */
         global $config;
+        $this->message = null;
         $this->curl_error_code = 0;
         $tls_verify = !empty($config['hasync']) && !empty($config['hasync']['verifypeer']);
 
@@ -244,6 +245,13 @@ class SimpleXMLRPC_Client
         }
 
         return true;
+    }
+
+    /** Distinguish an older peer from authentication and transport failures. */
+    public function methodNotFound(): bool
+    {
+        return $this->message !== null && $this->message->messageType === 'fault' &&
+            (int)$this->message->faultCode === -32601;
     }
 
     /**

@@ -1,6 +1,7 @@
 <?php
 
 require_once(__DIR__ . "/../ha_sync_route_guard.inc");
+require_once(__DIR__ . "/../ha_request.inc");
 require_once(__DIR__ . "/../ha_sync_user_guard.inc");
 
 /*
@@ -41,6 +42,7 @@ function xmlrpc_publishable_legacy()
        'filter_configure_xmlrpc',
        'firmware_version_xmlrpc',
        'hasync_pending_xmlrpc',
+       'hasync_request_xmlrpc',
        'restore_config_section_xmlrpc',
     ];
 
@@ -176,6 +178,7 @@ function firmware_version_xmlrpc()
 {
     return [
         'hasync_pending' => hasync_pending_xmlrpc(),
+        'hasync_installing' => is_file(HA_RECEIVER_STAGE),
         'base' => ['version' => shell_safe('opnsense-version -v base')],
         'firmware' => ['version' => shell_safe('opnsense-version -v core')],
         'kernel' => ['version' => shell_safe('opnsense-version -v kernel')],
@@ -183,9 +186,33 @@ function firmware_version_xmlrpc()
 }
 
 /** A pending snapshot stays present until the entire sync has succeeded. */
-function hasync_pending_xmlrpc(): bool
+function hasync_pending_xmlrpc($notify = false): bool
 {
-    return is_file('/var/db/hasync_deferred.json');
+    global $config;
+    if (($notify === true || ha_request_waiting()) && ha_request_authorized($config['hasync'] ?? [],
+        $_SERVER['REMOTE_ADDR'] ?? '', $GLOBALS['ha_authenticated_user'] ?? '')) {
+        ha_request_wake();
+    }
+    return is_file(HA_LOCAL_QUEUE);
+}
+
+function hasync_request_xmlrpc($mode): array
+{
+    global $config;
+    $ha = $config['hasync'] ?? [];
+    $remote = $_SERVER['REMOTE_ADDR'] ?? '';
+    if (!ha_request_authorized($ha, $remote, $GLOBALS['ha_authenticated_user'] ?? '') ||
+        !in_array($mode, ['network', 'tls', 'pending'], true)) {
+        return ['status' => 'denied'];
+    }
+    if ($mode === 'pending' && !is_file(HA_LOCAL_QUEUE)) {
+        return ['status' => 'current'];
+    }
+    $output = (new \OPNsense\Core\Backend())->configdpRun(
+        'system ha exec', ['requested_sync', $mode, $remote], false, 650
+    );
+    $response = json_decode($output, true);
+    return is_array($response) ? $response : ['status' => 'failed'];
 }
 
 function ha_xmlrpc_config_rows($value)

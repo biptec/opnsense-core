@@ -31,11 +31,22 @@ require_once('config.inc');
 require_once('interfaces.inc');
 require_once('system.inc');
 require_once('util.inc');
+require_once('ha_request.inc');
 
 $action = strtolower($argv[1] ?? '');
 
 if ($action == 'maintenance') {
     if (isset($config["virtualip_carp_maintenancemode"])) {
+        // A first standalone router stops being a receiver when the
+        // operator commissions it. Never replay a future peer over this node.
+        if (is_file(HA_RECEIVER_STAGE)) {
+            $lock = fopen('/var/run/hasync_receive.lock', 'c');
+            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB) || !ha_request_waiting()) {
+                echo json_encode(['status' => 'failed', 'message' => 'HA transfer incomplete']);
+                exit(1);
+            }
+            ha_request_set_stage('');
+        }
         unset($config["virtualip_carp_maintenancemode"]);
         $carp_demotion_default = '0';
         foreach (system_sysctl_get() as $tunable => $value) {

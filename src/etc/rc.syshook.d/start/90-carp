@@ -47,3 +47,8 @@ if (!empty($config['hasync']['pfsyncinterface'])) {
 if (empty($config['hasync']) || empty($config['hasync']['disablepreempt'])) {
     set_single_sysctl('net.inet.carp.preempt', '1');
 }
+
+// Fetch only the sections missed during downtime. No periodic retry task.
+if (!empty($config['hasync']['pfsyncpeerip']) && !empty($config['hasync']['username'])) {
+    (new \OPNsense\Core\Backend())->configdpRun('system ha exec', ['request_sync', 'pending', ''], true);
+}
