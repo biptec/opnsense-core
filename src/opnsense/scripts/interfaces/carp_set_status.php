@@ -37,12 +37,12 @@ $action = strtolower($argv[1] ?? '');
 
 if ($action == 'maintenance') {
     if (isset($config["virtualip_carp_maintenancemode"])) {
-        // A first standalone router stops being a receiver when the
-        // operator commissions it. Never replay a future peer over this node.
+        // Leaving maintenance cancels pending bootstrap imports. Serialize
+        // with a running transfer so it cannot overwrite a promoted router.
         if (is_file(HA_RECEIVER_STAGE)) {
             $lock = fopen('/var/run/hasync_receive.lock', 'c');
-            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB) || !ha_request_waiting()) {
-                echo json_encode(['status' => 'failed', 'message' => 'HA transfer incomplete']);
+            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+                echo json_encode(['status' => 'failed', 'message' => 'HA receiver lock unavailable']);
                 exit(1);
             }
             ha_request_set_stage('');
