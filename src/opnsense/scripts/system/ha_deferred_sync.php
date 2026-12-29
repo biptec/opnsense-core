@@ -33,6 +33,8 @@ use OPNsense\Core\Backend;
 
 const HASYNC_DEFERRED_STATE = '/var/db/hasync_deferred.json';
 const HASYNC_DEFERRED_LOCK = '/var/run/hasync_deferred.lock';
+const HASYNC_QUEUE_LOCK = '/var/run/hasync_deferred_queue.lock';
+const HASYNC_WORKER_LOCK = '/var/run/hasync_deferred_worker.lock';
 // Peer-unavailable detection remains the child sync's explicit 5-second probe;
 // this outer bound only prevents configd from abandoning a valid long sync.
 const HASYNC_CONFIGD_SYNC_TIMEOUT = 300;
@@ -63,17 +65,23 @@ function hasync_deferred_items(string $value): array
 
 function hasync_deferred_load(): array
 {
+    clearstatcache(true, HASYNC_DEFERRED_STATE);
     if (!file_exists(HASYNC_DEFERRED_STATE)) {
-        return [];
+        return [[], 0];
     }
     $payload = json_decode((string)file_get_contents(HASYNC_DEFERRED_STATE), true);
     if (!is_array($payload) || !isset($payload['items']) || !is_array($payload['items'])) {
         throw new RuntimeException('invalid deferred HA synchronization state');
     }
-    return hasync_deferred_items(implode(',', $payload['items']));
+    // Queues written before the asynchronous upgrade contain only items.
+    $revision = $payload['revision'] ?? 0;
+    if (!is_int($revision) || $revision < 0) {
+        throw new RuntimeException('invalid deferred HA synchronization revision');
+    }
+    return [hasync_deferred_items(implode(',', $payload['items'])), $revision];
 }
 
-function hasync_deferred_store(array $items): void
+function hasync_deferred_store(array $items, int $revision = 0): void
 {
     if (count($items) === 0) {
         if (file_exists(HASYNC_DEFERRED_STATE) && !unlink(HASYNC_DEFERRED_STATE)) {
@@ -87,12 +95,17 @@ function hasync_deferred_store(array $items): void
         throw new RuntimeException('unable to create deferred HA synchronization state');
     }
     try {
-        $payload = json_encode(['items' => array_values($items)], JSON_UNESCAPED_SLASHES);
-        if ($payload === false || file_put_contents($temporary, $payload . "\n") === false) {
-            throw new RuntimeException('unable to write deferred HA synchronization state');
+        $payload = json_encode(['items' => $items, 'revision' => $revision], JSON_THROW_ON_ERROR) . "\n";
+        $file = fopen($temporary, 'wb');
+        if (!$file) {
+            throw new RuntimeException('unable to open deferred HA synchronization state');
         }
-        if (!chmod($temporary, 0600)) {
-            throw new RuntimeException('unable to protect deferred HA synchronization state');
+        try {
+            if (!chmod($temporary, 0600) || fwrite($file, $payload) !== strlen($payload) || !fsync($file)) {
+                throw new RuntimeException('unable to persist deferred HA synchronization state');
+            }
+        } finally {
+            fclose($file);
         }
         if (!rename($temporary, HASYNC_DEFERRED_STATE)) {
             throw new RuntimeException('unable to replace deferred HA synchronization state');
@@ -104,63 +117,107 @@ function hasync_deferred_store(array $items): void
     }
 }
 
-function hasync_deferred_response(array $payload): void
+function hasync_deferred_lock(string $path)
 {
-    echo json_encode($payload, JSON_UNESCAPED_SLASHES);
+    $lock = fopen($path, 'c');
+    if (!$lock || !flock($lock, LOCK_EX)) {
+        throw new RuntimeException('unable to lock deferred HA synchronization');
+    }
+    return $lock;
 }
 
-$mode = $argv[1] ?? '';
-$lock = fopen(HASYNC_DEFERRED_LOCK, 'c');
-if ($lock === false) {
-    hasync_deferred_response(['status' => 'failed', 'message' => 'unable to open deferred HA synchronization lock']);
-    exit;
+function hasync_deferred_enqueue(array $requested): array
+{
+    $queue = hasync_deferred_lock(HASYNC_QUEUE_LOCK);
+    try {
+        [$pending, $revision] = hasync_deferred_load();
+        $pending = array_values(array_unique(array_merge($pending, $requested)));
+        sort($pending);
+        // Even a duplicate section can represent a later write or deletion.
+        hasync_deferred_store($pending, $revision + 1);
+    } finally {
+        fclose($queue);
+    }
+
+    // configd acknowledges detached actions with their message UUID.
+    $job = (new Backend())->configdRun('system ha deferred_reconcile', true, 5);
+    if (!preg_match('/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', trim($job))) {
+        throw new RuntimeException('unable to schedule deferred HA synchronization');
+    }
+    return ['status' => 'ok', 'items' => $pending, 'deferred' => true];
 }
 
-$lock_mode = $mode === 'reconcile' ? LOCK_EX | LOCK_NB : LOCK_EX;
-if (!flock($lock, $lock_mode)) {
-    hasync_deferred_response(['status' => 'ok', 'deferred' => true, 'busy' => true]);
-    exit;
+function hasync_deferred_reconcile(): array
+{
+    // One worker may wait for a bootstrap transfer. Other wakeups can exit
+    // because this worker rechecks the durable revision before going idle.
+    $worker = fopen(HASYNC_WORKER_LOCK, 'c');
+    if (!$worker) {
+        throw new RuntimeException('unable to open deferred HA worker lock');
+    }
+    if (!flock($worker, LOCK_EX | LOCK_NB, $busy)) {
+        if ($busy) {
+            return ['status' => 'ok', 'deferred' => true, 'busy' => true];
+        }
+        throw new RuntimeException('unable to lock deferred HA worker');
+    }
+    $transfer = hasync_deferred_lock(HASYNC_DEFERRED_LOCK);
+    $queue = hasync_deferred_lock(HASYNC_QUEUE_LOCK);
+    try {
+        [$pending, $revision] = hasync_deferred_load();
+        while ($pending) {
+            fclose($queue);
+            $output = (new Backend())->configdpRun(
+                'filter sync_deferred',
+                [implode(',', $pending)],
+                false,
+                HASYNC_CONFIGD_SYNC_TIMEOUT
+            );
+            $result = hasync_configd_terminal_status($output);
+            $queue = hasync_deferred_lock(HASYNC_QUEUE_LOCK);
+            [$latest, $current] = hasync_deferred_load();
+            if ($result !== 'ok' && $result !== 'peer_unavailable') {
+                syslog(LOG_ERR, 'Deferred HA synchronization failed for ' . implode(',', $pending));
+            }
+            if ($current !== $revision) {
+                // Replay the complete union in the dependency order defined
+                // by rc.filter_synchronize, including in-flight changes.
+                [$pending, $revision] = [$latest, $current];
+                continue;
+            }
+            if ($result === 'ok') {
+                hasync_deferred_store([]);
+            } elseif ($result === 'peer_unavailable') {
+                return ['status' => 'ok', 'items' => $pending, 'deferred' => true];
+            } else {
+                return [
+                    'status' => 'failed',
+                    'items' => $pending,
+                    'message' => 'selective HA configuration synchronization failed',
+                ];
+            }
+            break;
+        }
+        return ['status' => 'ok', 'items' => $pending, 'deferred' => false];
+    } finally {
+        // Release ownership before admitting the next enqueue. Its wakeup
+        // must never see a busy worker which has already decided to exit.
+        fclose($transfer);
+        fclose($worker);
+        if (is_resource($queue)) {
+            fclose($queue);
+        }
+    }
 }
 
 try {
-    $pending = hasync_deferred_load();
-
-    if ($mode === 'enqueue') {
-        $requested = hasync_deferred_items($argv[2] ?? '');
-        $pending = array_values(array_unique(array_merge($pending, $requested)));
-        sort($pending);
-        hasync_deferred_store($pending);
-    } elseif ($mode !== 'reconcile') {
-        throw new InvalidArgumentException('usage: ha_deferred_sync.php enqueue items | reconcile');
-    }
-
-    if (count($pending) === 0) {
-        hasync_deferred_response(['status' => 'ok', 'items' => [], 'deferred' => false]);
-        exit;
-    }
-
-    $output = (new Backend())->configdpRun(
-        'filter sync_deferred',
-        [implode(',', $pending)],
-        false,
-        HASYNC_CONFIGD_SYNC_TIMEOUT
-    );
-    $result = hasync_configd_terminal_status($output);
-    if ($result === 'ok') {
-        hasync_deferred_store([]);
-        hasync_deferred_response(['status' => 'ok', 'items' => $pending, 'deferred' => false]);
-    } elseif ($result === 'peer_unavailable') {
-        hasync_deferred_response(['status' => 'ok', 'items' => $pending, 'deferred' => true]);
-    } else {
-        hasync_deferred_response([
-            'status' => 'failed',
-            'items' => $pending,
-            'message' => 'selective HA configuration synchronization failed',
-        ]);
-    }
+    $reply = match ($argv[1] ?? '') {
+        'enqueue' => hasync_deferred_enqueue(hasync_deferred_items($argv[2] ?? '')),
+        'reconcile' => hasync_deferred_reconcile(),
+        default => throw new InvalidArgumentException('usage: ha_deferred_sync.php enqueue items | reconcile'),
+    };
 } catch (Throwable $error) {
-    hasync_deferred_response(['status' => 'failed', 'message' => $error->getMessage()]);
-} finally {
-    flock($lock, LOCK_UN);
-    fclose($lock);
+    syslog(LOG_ERR, 'Deferred HA synchronization: ' . $error->getMessage());
+    $reply = ['status' => 'failed', 'message' => $error->getMessage()];
 }
+echo json_encode($reply, JSON_UNESCAPED_SLASHES);
