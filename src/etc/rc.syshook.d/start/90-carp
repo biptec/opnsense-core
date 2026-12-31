@@ -48,7 +48,12 @@ if (empty($config['hasync']) || empty($config['hasync']['disablepreempt'])) {
     set_single_sysctl('net.inet.carp.preempt', '1');
 }
 
-// Fetch only the sections missed during downtime. No periodic retry task.
+// A returning peer announces a durable queue once. Otherwise it asks the
+// owner for any missed sections. No background polling or recurrent cron.
 if (!empty($config['hasync']['pfsyncpeerip']) && !empty($config['hasync']['username'])) {
-    (new \OPNsense\Core\Backend())->configdpRun('system ha exec', ['request_sync', 'pending', ''], true);
+    require_once 'ha_request.inc';
+    $action = is_file(HA_LOCAL_QUEUE) ? 'notify_pending' : 'request_sync';
+    (new \OPNsense\Core\Backend())->configdpRun(
+        'system ha exec', [$action, $action === 'request_sync' ? 'pending' : '', ''], true
+    );
 }

@@ -89,6 +89,29 @@ try {
             write_config('Set node-local endpoint CARP advskew');
             echo json_encode(['status' => 'ok', 'value' => $service]);
             break;
+        case 'notify_pending':
+            // An existing peer with queued changes announces itself once.
+            // The receiver invalidates its local HAProxy writer lease before
+            // pulling the pending snapshot. No recurring status poll.
+            if ($service !== '' || $service_id !== '') {
+                throw new \InvalidArgumentException('unexpected HA notification arguments');
+            }
+            $ha = $config['hasync'] ?? [];
+            $peer = ha_request_peer($ha);
+            $host = str_contains($peer, ':') ? '[' . $peer . ']' : $peer;
+            $port = (int)($config['system']['webgui']['port'] ?? 0) ?: 443;
+            $client = new SimpleXMLRPC_Client("https://{$host}:{$port}/xmlrpc.php", 5);
+            $client->setCredentials($ha['username'], $ha['password']);
+            if (!$client->query('opnsense.hasync_pending', true)) {
+                echo json_encode(['status' => in_array($client->curl_error_code,
+                    [CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT], true) ? 'offline' : 'failed']);
+                break;
+            }
+            if (!is_bool($client->getResponse())) {
+                throw new \RuntimeException('invalid pending notification response');
+            }
+            echo json_encode(['status' => 'ok']);
+            break;
         case 'requested_sync':
             if ($service_id !== ha_request_peer($config['hasync'] ?? [])) {
                 throw new RuntimeException('HA peer changed');

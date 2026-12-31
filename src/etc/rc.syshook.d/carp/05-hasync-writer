@@ -1,0 +1,4 @@
+#!/bin/sh
+# A kernel CARP role transition revokes the prior HAProxy writer lease.
+# The next MASTER healthcheck performs one peer validation for its new epoch.
+/bin/rm -f /var/run/hasync_writer_ready.json
