@@ -26,22 +26,43 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
-// HAProxy checks the CARP group that owns the shared HTTPS listener.
-// Respond with a status only. Node management and XMLRPC stay independent.
-require_once 'config.inc';
-require_once 'XMLRPC_Client.inc';
-require_once 'ha_master.inc';
+// Healthcheck hot path: only local CARP status and the event-driven writer
+// lease. Load the expensive OPNsense configuration/XML-RPC stack once per
+// actual writer epoch, not once per IPv4/IPv6 HAProxy check.
+require_once '/usr/local/etc/inc/ha_master.inc';
 
 header('Cache-Control: no-store');
 http_response_code(503);
-if ($_SERVER['REQUEST_METHOD'] !== 'GET' || isset($config['virtualip_carp_maintenancemode'])) {
+if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     exit;
 }
 $instance = $_GET['carp'] ?? '';
 if (!is_string($instance) || !ha_valid_instance($instance)) {
     exit;
 }
-exec('/sbin/ifconfig -a', $interfaces, $status);
-if ($status === 0 && ha_owns_listener($instance, $interfaces) && ha_writer_current($config)) {
+if (!ha_listener_master($instance)) {
+    // The CARP script may still be queued behind other service hooks.
+    // Revoke this listener as soon as the kernel reports a loss of ownership.
+    if (str_contains((string)@file_get_contents(HA_WRITER_CACHE), ':' . $instance . ':')) {
+        ha_writer_invalidate();
+    }
+    exit;
+}
+$fingerprint = ha_writer_fingerprint($instance);
+if ($fingerprint === null) {
+    exit;
+}
+$ready = ha_writer_cached($fingerprint);
+if ($ready === null) {
+    require_once 'config.inc';
+    require_once 'XMLRPC_Client.inc';
+    $ready = ha_writer_current($config, $fingerprint);
+    // Peer validation can span a role change or start of maintenance.
+    if ($ready && (!ha_listener_master($instance) || ha_writer_fingerprint($instance) !== $fingerprint)) {
+        ha_writer_invalidate();
+        exit;
+    }
+}
+if ($ready) {
     http_response_code(200);
 }

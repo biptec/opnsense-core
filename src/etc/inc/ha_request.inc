@@ -11,6 +11,57 @@ const HA_NETWORK_GROUPS = ['interface_vlans', 'aliases,rules,staticroutes', 'vir
 const HA_TLS_GROUPS = ['haproxy_objects'];
 const HA_LOCAL_QUEUE = '/var/db/hasync_deferred.json';
 const HA_RECEIVER_STAGE = '/var/db/hasync_receiver_stage';
+if (!defined('HA_WRITER_CACHE')) {
+    define('HA_WRITER_CACHE', '/var/run/hasync_writer_ready.json');
+}
+if (!defined('HA_WRITER_EPOCH')) {
+    define('HA_WRITER_EPOCH', '/var/run/hasync_writer_epoch');
+}
+
+/** Atomically notify the resident Go healthcheck that the writer epoch ended. */
+function ha_writer_advance_epoch(): void
+{
+    $temporary = @tempnam(dirname(HA_WRITER_EPOCH), '.hasync_epoch.');
+    if ($temporary === false) {
+        return;
+    }
+    try {
+        $epoch = bin2hex(random_bytes(16));
+        if (@chmod($temporary, 0600) &&
+            @file_put_contents($temporary, $epoch, LOCK_EX) === strlen($epoch)) {
+            @rename($temporary, HA_WRITER_EPOCH);
+        }
+    } finally {
+        if (is_file($temporary)) {
+            @unlink($temporary);
+        }
+    }
+}
+
+/** Discard cached writer authority after a CARP or authenticated peer event. */
+function ha_writer_invalidate(): void
+{
+    // Serialize peer notifications with in-flight writer validation. Without
+    // this lock a notification can race with a late, stale cache write.
+    $lock = @fopen(HA_WRITER_CACHE . '.lock', 'c');
+    if ($lock !== false && flock($lock, LOCK_EX)) {
+        try {
+            clearstatcache(true, HA_WRITER_CACHE);
+            @unlink(HA_WRITER_CACHE);
+            ha_writer_advance_epoch();
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+        return;
+    }
+    if (is_resource($lock)) {
+        fclose($lock);
+    }
+    clearstatcache(true, HA_WRITER_CACHE);
+    @unlink(HA_WRITER_CACHE);
+    ha_writer_advance_epoch();
+}
 
 function ha_request_peer(array $ha): string
 {
@@ -175,10 +226,13 @@ function ha_request_receive(string $mode): array
     return ['status' => $status];
 }
 
-/** A returning router asks the owner once. The existing HAProxy writer check
- * also carries a queue notification for link recovery without a reboot. */
-function ha_request_wake(): void
+/** An authenticated peer notification fences writer traffic while the
+ * deferred transfer is reconciled. The returning peer initiates this once. */
+function ha_request_wake(bool $invalidate = true): void
 {
+    if ($invalidate) {
+        ha_writer_invalidate();
+    }
     if (!is_file(HA_LOCAL_QUEUE) && (!is_file(HA_RECEIVER_STAGE) || ha_request_waiting())) {
         (new Backend())->configdpRun('system ha exec', ['request_sync', 'pending', ''], true);
     }
@@ -211,6 +265,7 @@ function ha_request_set_stage(string $stage): void
 
 function ha_request_run(string $mode): array
 {
+    $pending_request = $mode === 'pending';
     $lock = fopen('/var/run/hasync_receive.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
         return ['status' => 'busy'];
@@ -222,7 +277,8 @@ function ha_request_run(string $mode): array
                 return ['status' => 'blocked'];
             }
             if ($stage === '') {
-                return ha_request_receive('pending');
+                $reply = ha_request_receive('pending');
+                return $reply;
             }
             if (!ha_request_waiting() || !ha_request_in_maintenance() || !ha_request_inventory('BACKUP')) {
                 return ['status' => 'blocked'];
@@ -265,6 +321,11 @@ function ha_request_run(string $mode): array
         }
         return $reply;
     } finally {
+        // A failed/busy request must not turn every health check into
+        // another pull. A successful transfer or peer event lifts the fence.
+        if ($pending_request && in_array($reply['status'] ?? '', ['sent', 'current'], true)) {
+            ha_writer_invalidate();
+        }
         fclose($lock);
     }
 }

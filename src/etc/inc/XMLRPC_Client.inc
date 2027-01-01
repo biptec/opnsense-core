@@ -132,6 +132,14 @@ class SimpleXMLRPC_Client
      * @var int
      */
     public $curl_error_code = 0;
+    private bool $connected = false;
+
+    /** Only an error before TCP connect can indicate a missing HA peer. */
+    public function peerUnreachable(): bool
+    {
+        return !$this->connected && in_array($this->curl_error_code,
+            [CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT], true);
+    }
 
     /**
      * request timeout
@@ -193,6 +201,7 @@ class SimpleXMLRPC_Client
         global $config;
         $this->message = null;
         $this->curl_error_code = 0;
+        $this->connected = false;
         $tls_verify = !empty($config['hasync']) && !empty($config['hasync']['verifypeer']);
 
         // create xmlrpc request object
@@ -227,6 +236,8 @@ class SimpleXMLRPC_Client
         }
         if ($this->response_received === false) {
             $this->curl_error_code = curl_errno($ch);
+            $this->connected = curl_getinfo($ch, CURLINFO_CONNECT_TIME_T) > 0 ||
+                (string)curl_getinfo($ch, CURLINFO_PRIMARY_IP) !== '';
             $this->error = 'fetch error. remote host down? (' . curl_error($ch) . ')';
             return false;
         }

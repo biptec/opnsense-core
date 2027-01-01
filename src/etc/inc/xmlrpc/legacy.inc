@@ -42,6 +42,7 @@ function xmlrpc_publishable_legacy()
        'filter_configure_xmlrpc',
        'firmware_version_xmlrpc',
        'hasync_pending_xmlrpc',
+       'hasync_event_state_xmlrpc',
        'hasync_request_xmlrpc',
        'restore_config_section_xmlrpc',
     ];
@@ -185,12 +186,25 @@ function firmware_version_xmlrpc()
     ];
 }
 
+/** A versioned one-shot handshake enables event-driven writer readiness only
+ * when both nodes support authenticated return/pending notifications. */
+function hasync_event_state_xmlrpc(): array
+{
+    global $config;
+    if (!ha_request_authorized($config['hasync'] ?? [],
+        $_SERVER['REMOTE_ADDR'] ?? '', $GLOBALS['ha_authenticated_user'] ?? '')) {
+        throw new RuntimeException('unauthorized HA event-state request');
+    }
+    return ['version' => 1, 'pending' => is_file(HA_LOCAL_QUEUE)];
+}
+
 /** A pending snapshot stays present until the entire sync has succeeded. */
 function hasync_pending_xmlrpc($notify = false): bool
 {
     global $config;
     if (($notify === true || ha_request_waiting()) && ha_request_authorized($config['hasync'] ?? [],
         $_SERVER['REMOTE_ADDR'] ?? '', $GLOBALS['ha_authenticated_user'] ?? '')) {
+        // Notification revokes the cached writer lease before replay starts.
         ha_request_wake();
     }
     return is_file(HA_LOCAL_QUEUE);
@@ -205,8 +219,13 @@ function hasync_request_xmlrpc($mode): array
         !in_array($mode, ['network', 'tls', 'pending'], true)) {
         return ['status' => 'denied'];
     }
-    if ($mode === 'pending' && !is_file(HA_LOCAL_QUEUE)) {
-        return ['status' => 'current'];
+    if ($mode === 'pending') {
+        // A returning peer may have been unreachable when writer eligibility
+        // was cached. Fence it before admitting or rejecting the request.
+        ha_writer_invalidate();
+        if (!is_file(HA_LOCAL_QUEUE)) {
+            return ['status' => 'current'];
+        }
     }
     $output = (new \OPNsense\Core\Backend())->configdpRun(
         'system ha exec', ['requested_sync', $mode, $remote], false, 650

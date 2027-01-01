@@ -131,6 +131,7 @@ function hasync_deferred_enqueue(array $requested): array
     $queue = hasync_deferred_lock(HASYNC_QUEUE_LOCK);
     try {
         [$pending, $revision] = hasync_deferred_load();
+        $notify_peer = count($pending) === 0;
         $pending = array_values(array_unique(array_merge($pending, $requested)));
         sort($pending);
         // Even a duplicate section can represent a later write or deletion.
@@ -143,6 +144,16 @@ function hasync_deferred_enqueue(array $requested): array
     $job = (new Backend())->configdRun('system ha deferred_reconcile', true, 5);
     if (!preg_match('/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', trim($job))) {
         throw new RuntimeException('unable to schedule deferred HA synchronization');
+    }
+    if ($notify_peer) {
+        // Queue creation is an event, not a reason to poll forever. The
+        // previous writer announces its pending snapshot once; the owner
+        // invalidates its cached readiness and requests reconciliation.
+        try {
+            (new Backend())->configdpRun('system ha exec', ['notify_pending', '', ''], true);
+        } catch (Throwable $error) {
+            syslog(LOG_WARNING, 'Deferred HA pending notification was not scheduled: ' . $error->getMessage());
+        }
     }
     return ['status' => 'ok', 'items' => $pending, 'deferred' => true];
 }
@@ -163,6 +174,7 @@ function hasync_deferred_reconcile(): array
     }
     $transfer = hasync_deferred_lock(HASYNC_DEFERRED_LOCK);
     $queue = hasync_deferred_lock(HASYNC_QUEUE_LOCK);
+    $notify_peer_on_finish = false;
     try {
         [$pending, $revision] = hasync_deferred_load();
         while ($pending) {
@@ -187,6 +199,7 @@ function hasync_deferred_reconcile(): array
             }
             if ($result === 'ok') {
                 hasync_deferred_store([]);
+                $notify_peer_on_finish = true;
             } elseif ($result === 'peer_unavailable') {
                 return ['status' => 'ok', 'items' => $pending, 'deferred' => true];
             } else {
@@ -206,6 +219,15 @@ function hasync_deferred_reconcile(): array
         fclose($worker);
         if (is_resource($queue)) {
             fclose($queue);
+        }
+        if ($notify_peer_on_finish) {
+            // Completion is also an event: unblock a writer whose guard was
+            // fenced by the pending notification without periodic retries.
+            try {
+                (new Backend())->configdpRun('system ha exec', ['notify_pending', '', ''], true);
+            } catch (Throwable $error) {
+                syslog(LOG_WARNING, 'Deferred HA completion notification was not scheduled: ' . $error->getMessage());
+            }
         }
     }
 }

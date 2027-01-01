@@ -19,8 +19,12 @@ class Backend
         return is_file('reject') ? '' : "dededede-abcd-4567-8777-010203040506\n";
     }
 
-    public function configdpRun($action, $args, $detach, $timeout)
+    public function configdpRun($action, $args, $detach, $timeout = null)
     {
+        if ($action === 'system ha exec' && $args === ['notify_pending', '', ''] && $detach) {
+            file_put_contents('notifications', "pending\n", FILE_APPEND);
+            return 'scheduled';
+        }
         if ($action !== 'filter sync_deferred' || $detach) {
             throw new \RuntimeException('wrong transfer action');
         }
@@ -103,6 +107,13 @@ try {
         check(file('calls', FILE_IGNORE_NEW_LINES) === ['rules,users', implode(',', $expected)], 'lost or repeated work');
         file_put_contents($state, '{"items":["rules","users"]}');
     }
+    // Queue creation sends one event to the peer. Subsequent revisions must
+    // not turn a pending snapshot into an implicit polling loop.
+    unlink($state);
+    @unlink('notifications');
+    check(runJob('enqueue', 'users')['status'] === 'ok', 'fresh enqueue failed');
+    check(runJob('enqueue', 'rules')['status'] === 'ok', 'queued revision failed');
+    check(file('notifications', FILE_IGNORE_NEW_LINES) === ['pending'], 'duplicate/missing peer notification');
     echo "deferred HA queue tests passed\n";
 } finally {
     foreach (glob('*') as $file) {
