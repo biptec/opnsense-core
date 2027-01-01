@@ -37,14 +37,10 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     exit;
 }
 $instance = $_GET['carp'] ?? '';
-if (!is_string($instance) || !ha_valid_instance($instance)) {
+if (!is_string($instance) || !ha_listener_master($instance)) {
     exit;
 }
-exec('/sbin/ifconfig -a', $interfaces, $status);
-if ($status !== 0 || !ha_owns_listener($instance, $interfaces)) {
-    exit;
-}
-$fingerprint = ha_writer_fingerprint($instance, $interfaces);
+$fingerprint = ha_writer_fingerprint($instance);
 if ($fingerprint === null) {
     exit;
 }
@@ -53,6 +49,11 @@ if ($ready === null) {
     require_once 'config.inc';
     require_once 'XMLRPC_Client.inc';
     $ready = ha_writer_current($config, $fingerprint);
+    // Peer validation can span a role change or start of maintenance.
+    if ($ready && (!ha_listener_master($instance) || ha_writer_fingerprint($instance) !== $fingerprint)) {
+        ha_writer_invalidate();
+        exit;
+    }
 }
 if ($ready) {
     http_response_code(200);

@@ -31,6 +31,14 @@ foreach (['network', 'tls'] as $mode) {
 }
 require_once __DIR__ . '/../src/etc/inc/XMLRPC_Client.inc';
 $client = new SimpleXMLRPC_Client('https://192.0.2.1:443/xmlrpc.php');
+$connection = new ReflectionProperty($client, 'connected');
+foreach ([CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT, CURLE_SSL_CONNECT_ERROR] as $error) {
+    $client->curl_error_code = $error;
+    $connection->setValue($client, false);
+    assert($client->peerUnreachable() === ($error !== CURLE_SSL_CONNECT_ERROR));
+    $connection->setValue($client, true);
+    assert(!$client->peerUnreachable());
+}
 $message = new ReflectionProperty($client, 'message');
 assert(!$client->methodNotFound());
 foreach ([[-32601, 'fault', true], [-32602, 'fault', false], [401, 'fault', false], [-32601, 'methodResponse', false]] as [$code, $type, $expected]) {

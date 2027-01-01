@@ -252,7 +252,8 @@ function ha_request_run(string $mode): array
                 return ['status' => 'blocked'];
             }
             if ($stage === '') {
-                return ha_request_receive('pending');
+                $reply = ha_request_receive('pending');
+                return $reply;
             }
             if (!ha_request_waiting() || !ha_request_in_maintenance() || !ha_request_inventory('BACKUP')) {
                 return ['status' => 'blocked'];
@@ -295,9 +296,9 @@ function ha_request_run(string $mode): array
         }
         return $reply;
     } finally {
-        // A completed or attempted peer reconciliation changes the authority
-        // epoch. The next healthcheck must decide from a fresh peer snapshot.
-        if ($pending_request) {
+        // A failed/busy request must not turn every health check into
+        // another pull. A successful transfer or peer event lifts the fence.
+        if ($pending_request && in_array($reply['status'] ?? '', ['sent', 'current'], true)) {
             ha_writer_invalidate();
         }
         fclose($lock);

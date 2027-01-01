@@ -35,6 +35,7 @@ class SimpleXMLRPC_Client
     public static $failure = 0;
     public static $pending = false;
     public static bool $supports_events = true;
+    public static bool $connected = false;
     public static bool $bad_version = false;
     public int $curl_error_code = 0;
     private string $method = '';
@@ -56,6 +57,11 @@ class SimpleXMLRPC_Client
         $this->curl_error_code = self::$failure;
         return !$this->curl_error_code &&
             ($method !== 'opnsense.hasync_event_state' || self::$supports_events);
+    }
+    public function peerUnreachable(): bool
+    {
+        return !self::$connected && in_array($this->curl_error_code,
+            [CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT], true);
     }
     public function methodNotFound(): bool
     {
@@ -84,12 +90,14 @@ $lines[] = '  carp: BACKUP vhid 104 advbase 1 advskew 0';
 assert(!ha_owns_listener('vlan2821-104', $lines));
 
 file_put_contents($config_file, '<opnsense/>');
-$fp = ha_writer_fingerprint('vlan2821-104', $lines, $config_file);
+$fp = ha_writer_fingerprint('vlan2821-104', $config_file);
 assert(is_string($fp));
-assert($fp !== ha_writer_fingerprint('vlan2821-105', $lines, $config_file));
-assert($fp !== ha_writer_fingerprint('vlan2821-104', array_slice($lines, 0, -1), $config_file));
+assert($fp !== ha_writer_fingerprint('vlan2821-105', $config_file));
+file_put_contents($config_file, '<opnsensX/>');
+assert($fp !== ha_writer_fingerprint('vlan2821-104', $config_file));
+assert(!ha_listener_master('vlan2821;id-104'));
 file_put_contents($config_file, '<opnsense><virtualip_carp_maintenancemode/></opnsense>');
-assert(ha_writer_fingerprint('vlan2821-104', $lines, $config_file) === null);
+assert(ha_writer_fingerprint('vlan2821-104', $config_file) === null);
 file_put_contents($config_file, '<opnsense/>');
 
 assert(!ha_writer_current([], 'missing-credentials'));
@@ -118,12 +126,17 @@ SimpleXMLRPC_Client::$failure = CURLE_COULDNT_CONNECT;
 $before = SimpleXMLRPC_Client::$queries;
 assert(ha_writer_current($cfg, 'offline-epoch'));
 assert(ha_writer_current($cfg, 'offline-epoch'));
-assert(SimpleXMLRPC_Client::$queries === $before + 2); // No unverified offline lease.
-assert(ha_writer_cached('offline-epoch') === null);
+assert(SimpleXMLRPC_Client::$queries === $before + 1); // No probe storm with a powered-off peer.
+assert(ha_writer_cached('offline-epoch') === true);
 ha_writer_invalidate();
 SimpleXMLRPC_Client::$failure = CURLE_OPERATION_TIMEDOUT;
 assert(ha_writer_current($cfg, 'timeout-epoch'));
-assert(ha_writer_cached('timeout-epoch') === null);
+assert(ha_writer_cached('timeout-epoch') === true);
+ha_writer_invalidate();
+SimpleXMLRPC_Client::$connected = true;
+assert(!ha_writer_current($cfg, 'slow-peer'));
+assert(ha_writer_cached('slow-peer') === null);
+SimpleXMLRPC_Client::$connected = false;
 ha_writer_invalidate();
 SimpleXMLRPC_Client::$failure = CURLE_SSL_CONNECT_ERROR;
 assert(!ha_writer_current($cfg, 'tls-error-epoch'));

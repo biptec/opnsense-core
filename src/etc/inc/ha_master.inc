@@ -49,21 +49,39 @@ function ha_owns_listener(string $instance, array $lines): bool
     return $states === ['MASTER'];
 }
 
+/** Ask the kernel for the requested listener only. Never invoke a shell. */
+function ha_listener_master(string $instance): bool
+{
+    if (!ha_valid_instance($instance)) {
+        return false;
+    }
+    $device = explode('-', $instance, 2)[0];
+    $proc = proc_open(['/sbin/ifconfig', $device], [
+        1 => ['pipe', 'w'],
+        2 => ['file', '/dev/null', 'w'],
+    ], $pipes);
+    if (!is_resource($proc)) {
+        return false;
+    }
+    $lines = stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    return proc_close($proc) === 0 && is_string($lines) && ha_owns_listener($instance, explode("\n", $lines));
+}
+
 /**
- * The HTTP healthcheck must not initialize the OPNsense configuration or
- * contact the peer on every request. Its fingerprint is intentionally tied to
- * the complete local configuration and observed CARP state. A role change,
- * configuration edit or local queue transition invalidates cached authority.
+ * Detect even same-second, same-length config edits. This is a local change
+ * detector, not a credential or a replacement for an authenticated handshake.
+ * Never bind authority to unrelated interface counters or address lifetimes.
  */
-function ha_writer_fingerprint(string $instance, array $interfaces, string $config_path = '/conf/config.xml'): ?string
+function ha_writer_fingerprint(string $instance, string $config_path = '/conf/config.xml'): ?string
 {
     $xml = @file_get_contents($config_path);
     if (!is_string($xml) || $xml === '' ||
-        preg_match('/<virtualip_carp_maintenancemode(?:\s|\/|>)/', $xml)) {
+        preg_match('/<virtualip_carp_maintenancemode(?:\s|\/|>)/', $xml) !== 0) {
         return null;
     }
-    return hash('sha256', $instance . "\0" . $xml . "\0" .
-        implode("\n", $interfaces) . "\0" . (is_file(HA_LOCAL_QUEUE) ? '1' : '0'));
+    clearstatcache(true, HA_LOCAL_QUEUE);
+    return hash('xxh128', $xml) . ':' . $instance . ':' . (int)is_file(HA_LOCAL_QUEUE);
 }
 
 /** Only an event or a genuinely changed local state can revoke a ready cache. */
@@ -105,13 +123,8 @@ function ha_writer_cache_store(string $fingerprint, bool $ready): void
  * writer epoch. The returning peer subsequently notifies this node about
  * pending changes; no healthcheck-driven recurring XML-RPC is necessary.
  */
-function ha_writer_current(array $config, string $fingerprint = ''): bool
+function ha_writer_current(array $config, string $fingerprint): bool
 {
-    if ($fingerprint === '') {
-        $fingerprint = hash('sha256', serialize([
-            $config['hasync'] ?? [], is_file(HA_LOCAL_QUEUE),
-        ]));
-    }
     $cached = ha_writer_cached($fingerprint);
     if ($cached !== null) {
         return $cached;
@@ -164,13 +177,16 @@ function ha_writer_current(array $config, string $fingerprint = ''): bool
                 }
                 return $legacy->getResponse() === false;
             }
-            return in_array($legacy->curl_error_code,
-                [CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT], true);
+            return $legacy->peerUnreachable();
         }
-        // Keep the existing single-router availability behavior, but never
-        // cache an unreachable peer whose event protocol has not been proven.
-        return in_array($client->curl_error_code,
-            [CURLE_COULDNT_CONNECT, CURLE_OPERATION_TIMEDOUT], true);
+        // A powered-off peer cannot emit events until it rejoins. Its startup
+        // request/notification, a CARP transition or a local change ends this
+        // single-node epoch. Never treat a slow *connected* peer as offline.
+        if ($client->peerUnreachable()) {
+            ha_writer_cache_store($fingerprint, true);
+            return true;
+        }
+        return false;
     } finally {
         flock($lock, LOCK_UN);
         fclose($lock);
