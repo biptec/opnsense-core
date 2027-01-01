@@ -25,9 +25,86 @@
 
 """
 
+import array
+import fcntl
+import ipaddress
+import os
+import re
+import socket
+import struct
 import subprocess
 
+
+# FreeBSD 15 amd64, <net/pfvar.h> and <sys/ioccom.h>. DIOCRGETADDRS is
+# read-only. Keep all writes in pfctl, including repair of a missing table.
+# pfr_table: anchor[1024], name[32], flags, feedback and padding.
+# pfioc_table: table, buffer, element size, count, six unused fields.
+_PFIOC_TABLE = struct.Struct('@1024x32s8xPii24x')
+_PFR_ADDR = struct.Struct('=16sBBBB')
+_DIOCRGETADDRS = 0xc0000000 | (_PFIOC_TABLE.size << 16) | (ord('D') << 8) | 70
+
+
+def _table_matches(fd, name, networks):
+    # Compare the complete address set. An equal count can hide stale
+    # prefixes or negated entries. Never allocate from a kernel-reported size.
+    expected = set()
+    for prefix in networks:
+        network = ipaddress.ip_network(prefix)
+        family = socket.AF_INET if network.version == 4 else socket.AF_INET6
+        expected.add(_PFR_ADDR.pack(network.network_address.packed, family, network.prefixlen, 0, 0))
+    if not expected or len(expected) > 1024:
+        return False
+
+    addresses = array.array('B', bytes(len(expected) * _PFR_ADDR.size))
+    request = bytearray(_PFIOC_TABLE.pack(name.encode('ascii'), addresses.buffer_info()[0],
+                                         _PFR_ADDR.size, len(expected)))
+    fcntl.ioctl(fd, _DIOCRGETADDRS, request)
+    # When the table grew, PF only reports the required length.
+    if _PFIOC_TABLE.unpack(request)[-1] != len(expected):
+        return False
+    return {addresses[i:i + _PFR_ADDR.size].tobytes()
+            for i in range(0, len(addresses), _PFR_ADDR.size)} == expected
+
+
 class PF:
+
+    @staticmethod
+    def matching_networks(interfaces):
+        """Return only interface tables proven current during this quick pass."""
+        system = os.uname()
+        if (system.sysname != 'FreeBSD' or system.machine != 'amd64' or
+                not system.release.startswith('15.') or struct.calcsize('P') != 8):
+            return set()
+
+        # Let the same pfctl parser expand :network for all interfaces in a
+        # single dry run. Never interpolate table names or arbitrary PF syntax.
+        names = [name for name, device in interfaces.items()
+                 if re.fullmatch(r'[A-Za-z0-9_]{1,31}', name or '') and
+                 re.fullmatch(r'[A-Za-z][A-Za-z0-9_.-]{0,14}', device or '')]
+        if not names:
+            return set()
+        rules = ''.join('table <ifnet%d> { %s:network }\n' % (index, interfaces[name])
+                        for index, name in enumerate(names))
+        matches = set()
+        try:
+            proc = subprocess.run(['/sbin/pfctl', '-nvf', '-'], input=rules, text=True, capture_output=True)
+            lines = proc.stdout.splitlines()
+            if proc.returncode or len(lines) != len(names):
+                return set()
+            with open('/dev/pf', 'rb', buffering=0) as pf:
+                for index, (name, line) in enumerate(zip(names, lines)):
+                    row = re.fullmatch(r'table <ifnet%d> \{ (.+) \}' % index, line)
+                    if row is None:
+                        continue
+                    try:
+                        if _table_matches(pf.fileno(), name, row[1].split()):
+                            matches.add(name)
+                    except (OSError, ValueError, OverflowError):
+                        # Missing table, unsupported ioctl or unexpected address.
+                        continue
+        except (OSError, ValueError):
+            return set()
+        return matches
 
     @staticmethod
     def list_tables():

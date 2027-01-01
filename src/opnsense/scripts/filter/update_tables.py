@@ -38,7 +38,6 @@ import syslog
 import glob
 from lib.alias import AliasParser
 from lib.alias.pf import PF
-from lib.alias.geoip import GEOIP
 
 
 if __name__ == '__main__':
@@ -59,6 +58,7 @@ if __name__ == '__main__':
 
     # make sure we download geoip data if not found. Since aliases only will trigger a download when change requires it
     if not os.path.isfile('/usr/local/share/GeoIP/alias.stats'):
+        from lib.alias.geoip import GEOIP
         GEOIP().download()
 
     try:
@@ -87,6 +87,7 @@ if __name__ == '__main__':
         query_aliases = list(aliases)
 
     use_cached = lambda x: to_update is not None and x not in to_update
+    matching_networks = None
     for alias in query_aliases:
         # determine if an alias has expired or updated and collect full chain of dependencies (so we can resolve them).
         alias_changed_or_expired = max(alias.changed(), alias.expired())
@@ -146,9 +147,16 @@ if __name__ == '__main__':
                             result['messages'].append(error_message)
                             syslog.syslog(syslog.LOG_ERR, error_message)
         else:
-            # We are not resolving these aliases and are not using their contents,
-            # they are not being used in any of the ones we manage, we still need to call pre_process()
-            # to assure aliases may be populated using the pre processing hook (currently only interface_net)
+            # These generated tables have no file cache. Compare them only on the
+            # scheduled pass. Full reloads, targeted updates and dependencies
+            # still use the normal interface:network expansion on every write.
+            if inputargs.quick and to_update is None and alias.get_type() == 'interface_net':
+                if matching_networks is None:
+                    interfaces = {item.get_name(): item.get_interface() for item in query_aliases
+                                  if item.get_type() == 'interface_net'}
+                    matching_networks = PF.matching_networks(interfaces)
+                if alias.get_name() in matching_networks:
+                    continue
             alias.pre_process(True)
 
 

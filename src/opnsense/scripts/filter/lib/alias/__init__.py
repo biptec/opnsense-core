@@ -32,13 +32,6 @@ import syslog
 import xml.etree.cElementTree as ET
 from hashlib import md5
 from .pf import PF
-from .geoip import GEOIP
-from .uri import UriParser
-from .arpcache import ArpCache
-from .bgpasn import BGPASN
-from .interface import InterfaceParser
-from .auth import AuthGroup
-from .base import BaseContentParser
 
 
 class Alias(object):
@@ -248,18 +241,25 @@ class Alias(object):
             :return: function or None
         """
         if self._type in ['host', 'network', 'networkgroup']:
+            from .base import BaseContentParser
             return BaseContentParser(**self._properties)
         elif self._type in ['url', 'urltable', 'urljson']:
+            from .uri import UriParser
             return UriParser(**self._properties)
         elif self._type == 'geoip':
+            from .geoip import GEOIP
             return GEOIP(**self._properties)
         elif self._type == 'dynipv6host':
+            from .interface import InterfaceParser
             return InterfaceParser(**self._properties)
         elif self._type == 'mac':
+            from .arpcache import ArpCache
             return ArpCache(**self._properties)
         elif self._type == 'asn':
+            from .bgpasn import BGPASN
             return BGPASN(**self._properties)
         elif self._type == 'authgroup':
+            from .auth import AuthGroup
             return AuthGroup(**self._properties)
         else:
             return None
@@ -283,6 +283,9 @@ class Alias(object):
             result = result.union(set(PF.list_table(self.get_name())))
 
         return result
+
+    def get_interface(self):
+        return self._properties['interface']
 
     def get_type(self):
         """ get type of alias

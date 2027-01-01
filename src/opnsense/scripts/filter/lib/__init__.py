@@ -23,14 +23,10 @@
     ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
     POSSIBILITY OF SUCH DAMAGE.
 """
-import asyncio
-import dns.resolver
 import ipaddress
 import itertools
 import syslog
 import time
-from dns.rdatatype import RdataType
-from dns.asyncresolver import Resolver
 
 
 def net_wildcard_iterator(network: str):
@@ -94,6 +90,11 @@ class AsyncDNSResolver:
         self._request_queue.append(hostname)
 
     async def request_ittr(self):
+        import asyncio
+        import dns.resolver
+        from dns.rdatatype import RdataType
+        from dns.asyncresolver import Resolver
+
         dnsResolver = Resolver()
         dnsResolver.timeout = 2
         collected_errors = set()
@@ -128,6 +129,8 @@ class AsyncDNSResolver:
 
     def collect(self):
         if len(self._request_queue) > 0:
+            import asyncio
+
             start_time = time.time()
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
