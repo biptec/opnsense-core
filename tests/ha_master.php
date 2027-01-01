@@ -2,9 +2,12 @@
 $cache = sys_get_temp_dir() . '/ha-writer-test-' . getmypid() . '.json';
 $config_file = sys_get_temp_dir() . '/ha-writer-config-test-' . getmypid() . '.xml';
 define('HA_WRITER_CACHE', $cache);
+define('HA_WRITER_EPOCH', $cache . '.epoch');
 register_shutdown_function(static function () use ($cache, $config_file) {
     @unlink($cache);
     @unlink($cache . '.lock');
+    @unlink($cache . '.epoch');
+    @unlink($cache . '.epoch.vlan2821-104');
     @unlink($config_file);
 });
 foreach ([
@@ -100,13 +103,29 @@ file_put_contents($config_file, '<opnsense><virtualip_carp_maintenancemode/></op
 assert(ha_writer_fingerprint('vlan2821-104', $config_file) === null);
 file_put_contents($config_file, '<opnsense/>');
 
+ha_writer_cache_store($fp, true);
+assert(ha_writer_cached($fp) === true);
+file_put_contents(HA_WRITER_EPOCH . '.vlan2821-104', 'carpevent123');
+assert(ha_writer_cached($fp) === null); // CARP epoch revokes even identical config.
+@unlink(HA_WRITER_EPOCH . '.vlan2821-104');
+@unlink($cache);
+
 assert(!ha_writer_current([], 'missing-credentials'));
 assert(SimpleXMLRPC_Client::$queries === 0);
 $cfg = ['hasync' => ['pfsyncpeerip' => '192.0.2.2', 'username' => 'sync', 'password' => 'test']];
 assert(ha_writer_current($cfg, 'ready-epoch'));
 assert(ha_writer_cached('ready-epoch') === true);
+// An authenticated peer notification must revoke the generation even when
+// config.xml and the requested CARP instance are unchanged.
+$staleCopy = file_get_contents($cache);
+ha_writer_advance_epoch();
+assert(ha_writer_cached('ready-epoch') === null);
+file_put_contents($cache, $staleCopy);
+assert(ha_writer_cached('ready-epoch') === null);
 assert(ha_writer_current($cfg, 'ready-epoch'));
-assert(SimpleXMLRPC_Client::$queries === 1); // Exactly one protocol handshake.
+
+assert(ha_writer_current($cfg, 'ready-epoch'));
+assert(SimpleXMLRPC_Client::$queries === 2); // One handshake per authenticated writer epoch.
 assert(ha_writer_cached('next-epoch') === null);
 
 ha_writer_invalidate();
@@ -115,7 +134,7 @@ assert(!ha_writer_current($cfg, 'pending-epoch'));
 assert(ha_writer_cached('pending-epoch') === false);
 assert(!ha_writer_current($cfg, 'pending-epoch'));
 assert(TestBackend::$requests === 1);
-assert(SimpleXMLRPC_Client::$queries === 2);
+assert(SimpleXMLRPC_Client::$queries === 3);
 
 ha_writer_invalidate();
 SimpleXMLRPC_Client::$pending = 'Authentication failed';

@@ -14,6 +14,29 @@ const HA_RECEIVER_STAGE = '/var/db/hasync_receiver_stage';
 if (!defined('HA_WRITER_CACHE')) {
     define('HA_WRITER_CACHE', '/var/run/hasync_writer_ready.json');
 }
+if (!defined('HA_WRITER_EPOCH')) {
+    define('HA_WRITER_EPOCH', '/var/run/hasync_writer_epoch');
+}
+
+/** Atomically notify the resident Go healthcheck that the writer epoch ended. */
+function ha_writer_advance_epoch(): void
+{
+    $temporary = @tempnam(dirname(HA_WRITER_EPOCH), '.hasync_epoch.');
+    if ($temporary === false) {
+        return;
+    }
+    try {
+        $epoch = bin2hex(random_bytes(16));
+        if (@chmod($temporary, 0600) &&
+            @file_put_contents($temporary, $epoch, LOCK_EX) === strlen($epoch)) {
+            @rename($temporary, HA_WRITER_EPOCH);
+        }
+    } finally {
+        if (is_file($temporary)) {
+            @unlink($temporary);
+        }
+    }
+}
 
 /** Discard cached writer authority after a CARP or authenticated peer event. */
 function ha_writer_invalidate(): void
@@ -25,6 +48,7 @@ function ha_writer_invalidate(): void
         try {
             clearstatcache(true, HA_WRITER_CACHE);
             @unlink(HA_WRITER_CACHE);
+            ha_writer_advance_epoch();
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
@@ -36,6 +60,7 @@ function ha_writer_invalidate(): void
     }
     clearstatcache(true, HA_WRITER_CACHE);
     @unlink(HA_WRITER_CACHE);
+    ha_writer_advance_epoch();
 }
 
 function ha_request_peer(array $ha): string

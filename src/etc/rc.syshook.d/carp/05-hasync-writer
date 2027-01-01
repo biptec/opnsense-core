@@ -11,9 +11,21 @@ esac
 # The child shell expands its own positional parameters.
 # shellcheck disable=SC2016
 exec /usr/bin/lockf -k "$cache.lock" /bin/sh -c '
-    [ -f "$1" ] || exit 0
-    IFS= read -r record < "$1" || :
-    case "$record" in
-        *":$2:"*) /bin/rm -f "$1" ;;
-    esac
+    # Remove stale authority before trying to publish the next epoch. If
+    # the epoch write fails, the old cache must never remain authoritative.
+    if [ -f "$1" ]; then
+        IFS= read -r record < "$1" || :
+        case "$record" in
+            *":$2:"*) /bin/rm -f "$1" ;;
+        esac
+    fi
+    # A quick MASTER/BACKUP/MASTER may return to the same config fingerprint.
+    # The local epoch forces a fresh, one-shot peer handshake for this VHID.
+    epoch="/var/run/hasync_writer_epoch.$2"
+    temp=$(/usr/bin/mktemp "${epoch}.XXXXXX") || exit 1
+    if ! /usr/bin/printf "%s\n" "${temp##*.}" > "$temp" ||
+       ! /bin/mv -f "$temp" "$epoch"; then
+        /bin/rm -f "$temp"
+        exit 1
+    fi
 ' ha-writer "$cache" "$listener"
