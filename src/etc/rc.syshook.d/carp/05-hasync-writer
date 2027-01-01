@@ -1,6 +1,19 @@
 #!/bin/sh
-# A kernel CARP role transition revokes the prior HAProxy writer lease.
-# The next MASTER healthcheck performs one peer validation for its new epoch.
+# configd passes VHID@device. A handover can queue dozens of other VHIDs
+# behind the routing hooks. Only revoke the listener named in the decision.
 cache=/var/run/hasync_writer_ready.json
-# Use the same flock inode as PHP, including during an in-flight handshake.
-exec /usr/bin/lockf -k "$cache.lock" /bin/rm -f "$cache"
+case "${1-}" in
+    *@vlan*) listener="${1#*@}-${1%@*}" ;;
+    *) exit 0 ;;
+esac
+# Inspect under the same lock as PHP so an in-flight handshake cannot
+# republish the old decision after the event. JSON has no trailing newline.
+# The child shell expands its own positional parameters.
+# shellcheck disable=SC2016
+exec /usr/bin/lockf -k "$cache.lock" /bin/sh -c '
+    [ -f "$1" ] || exit 0
+    IFS= read -r record < "$1" || :
+    case "$record" in
+        *":$2:"*) /bin/rm -f "$1" ;;
+    esac
+' ha-writer "$cache" "$listener"

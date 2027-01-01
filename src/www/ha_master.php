@@ -37,7 +37,15 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     exit;
 }
 $instance = $_GET['carp'] ?? '';
-if (!is_string($instance) || !ha_listener_master($instance)) {
+if (!is_string($instance) || !ha_valid_instance($instance)) {
+    exit;
+}
+if (!ha_listener_master($instance)) {
+    // The CARP script may still be queued behind other service hooks.
+    // Revoke this listener as soon as the kernel reports a loss of ownership.
+    if (str_contains((string)@file_get_contents(HA_WRITER_CACHE), ':' . $instance . ':')) {
+        ha_writer_invalidate();
+    }
     exit;
 }
 $fingerprint = ha_writer_fingerprint($instance);
