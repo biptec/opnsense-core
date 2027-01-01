@@ -18,6 +18,19 @@ if (!defined('HA_WRITER_EPOCH')) {
     define('HA_WRITER_EPOCH', '/var/run/hasync_writer_epoch');
 }
 
+if (!defined('HA_WRITER_PENDING')) {
+    define('HA_WRITER_PENDING', '/var/db/hasync_peer_pending');
+}
+
+function ha_writer_revoke_all(): void
+{
+    ha_writer_advance_epoch();
+    @unlink(HA_WRITER_CACHE);
+    foreach (glob(HA_WRITER_CACHE . '.vlan*-*') ?: [] as $path) {
+        @unlink($path);
+    }
+}
+
 /** Atomically notify the resident Go healthcheck that the writer epoch ended. */
 function ha_writer_advance_epoch(): void
 {
@@ -47,8 +60,7 @@ function ha_writer_invalidate(): void
     if ($lock !== false && flock($lock, LOCK_EX)) {
         try {
             clearstatcache(true, HA_WRITER_CACHE);
-            @unlink(HA_WRITER_CACHE);
-            ha_writer_advance_epoch();
+            ha_writer_revoke_all();
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
@@ -59,8 +71,7 @@ function ha_writer_invalidate(): void
         fclose($lock);
     }
     clearstatcache(true, HA_WRITER_CACHE);
-    @unlink(HA_WRITER_CACHE);
-    ha_writer_advance_epoch();
+    ha_writer_revoke_all();
 }
 
 function ha_request_peer(array $ha): string

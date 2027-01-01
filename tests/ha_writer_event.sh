@@ -3,8 +3,9 @@
 set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cache=$work/decision.json
-sed -e "s|^cache=.*|cache=$cache|" \
+base=$work/decision.json
+cache=$base.vlan2821-104
+sed -e "s|^cache=.*|cache=$base|" \
     -e "s|/var/run/hasync_writer_epoch\\.|$work/epoch.|" \
     "$(dirname "$0")/../src/etc/rc.syshook.d/carp/05-hasync-writer" > "$work/event"
 for ready in true false; do

@@ -113,10 +113,28 @@ function ha_writer_epoch(string $fingerprint): ?string
     return implode(':', $epochs);
 }
 
-/** Only an event or a genuinely changed local state can revoke a ready cache. */
+/** Cache names come only from the validated local CARP identity. */
+function ha_writer_path(string $fingerprint): string
+{
+    $instance = explode(':', $fingerprint)[1] ?? '';
+    return ha_valid_instance($instance) ? HA_WRITER_CACHE . '.' . $instance : HA_WRITER_CACHE;
+}
+
+// Healthy peers are event-driven. Only disconnected and pending peers
+// need a bounded recheck if a notification was lost.
+const HA_OFFLINE_RECHECK = 10;
+const HA_PENDING_RECHECK = 5;
+
+function ha_peer_pending(): bool
+{
+    clearstatcache(true, HA_WRITER_PENDING);
+    return file_exists(HA_WRITER_PENDING);
+}
+
+/** Shared with carp-healthd. Zero expiry is for authenticated stable peers only. */
 function ha_writer_cached(string $fingerprint): ?bool
 {
-    $content = @file_get_contents(HA_WRITER_CACHE);
+    $content = @file_get_contents(ha_writer_path($fingerprint));
     if (!is_string($content)) {
         return null;
     }
@@ -129,10 +147,16 @@ function ha_writer_cached(string $fingerprint): ?bool
     if ($epoch === null || ($record['epoch'] ?? null) !== $epoch) {
         return null;
     }
+    $until = $record['expires'] ?? null;
+    $now = time();
+    if (!is_int($until) || ($until !== 0 && ($until <= $now || $until > $now + HA_OFFLINE_RECHECK)) ||
+        (!$record['ready'] && $until === 0) || ($record['ready'] && ha_peer_pending())) {
+        return null;
+    }
     return $record['ready'];
 }
 
-function ha_writer_cache_store(string $fingerprint, bool $ready): void
+function ha_writer_cache_store(string $fingerprint, bool $ready, int $ttl = 0): void
 {
     $temporary = @tempnam(dirname(HA_WRITER_CACHE), '.hasync_writer.');
     if ($temporary === false) {
@@ -143,10 +167,13 @@ function ha_writer_cache_store(string $fingerprint, bool $ready): void
         if ($epoch === null) {
             return;
         }
-        $payload = json_encode(['fingerprint' => $fingerprint, 'ready' => $ready, 'epoch' => $epoch], JSON_THROW_ON_ERROR);
+        $payload = json_encode([
+            'fingerprint' => $fingerprint, 'ready' => $ready, 'epoch' => $epoch,
+            'expires' => $ttl > 0 ? time() + $ttl : 0,
+        ], JSON_THROW_ON_ERROR);
         if (@chmod($temporary, 0600) &&
             @file_put_contents($temporary, $payload, LOCK_EX) === strlen($payload)) {
-            @rename($temporary, HA_WRITER_CACHE);
+            @rename($temporary, ha_writer_path($fingerprint));
         }
     } finally {
         if (is_file($temporary)) {
@@ -156,10 +183,37 @@ function ha_writer_cache_store(string $fingerprint, bool $ready): void
 }
 
 /**
- * Verify the previous owner's durable queue exactly once per locally observed
- * writer epoch. The returning peer subsequently notifies this node about
- * pending changes; no healthcheck-driven recurring XML-RPC is necessary.
+ * Once the peer has reported a pending snapshot, losing connectivity is
+ * not evidence of replay. Keep the fence through reboots, CARP and edits.
+ * Caller holds the common writer lock.
  */
+function ha_writer_peer_state(string $fingerprint, bool $pending, bool $legacy = false): bool
+{
+    if ($pending) {
+        if (!ha_peer_pending()) {
+            ha_writer_revoke_all();
+            if (!@touch(HA_WRITER_PENDING)) {
+                syslog(LOG_ERR, 'Cannot persist HA peer pending fence');
+            }
+        }
+        if (!$legacy) {
+            ha_writer_cache_store($fingerprint, false, HA_PENDING_RECHECK);
+        }
+        ha_request_wake(false);
+        return false;
+    }
+    if (ha_peer_pending() && !@unlink(HA_WRITER_PENDING)) {
+        return false;
+    }
+    if ($legacy) {
+        // A legacy response covers just this request, never future checks.
+        $GLOBALS['ha_legacy_confirmed'] = true;
+    } else {
+        ha_writer_cache_store($fingerprint, true);
+    }
+    return true;
+}
+
 function ha_writer_current(array $config, string $fingerprint): bool
 {
     $cached = ha_writer_cached($fingerprint);
@@ -190,37 +244,20 @@ function ha_writer_current(array $config, string $fingerprint): bool
                 !isset($state['pending']) || !is_bool($state['pending'])) {
                 return false;
             }
-            if ($state['pending']) {
-                // Publish the fence before starting asynchronous replay.
-                // Completion revokes it; a fast replay cannot leave a stale
-                // false marker behind.
-                ha_writer_cache_store($fingerprint, false);
-                ha_request_wake(false);
-                return false;
-            }
-            ha_writer_cache_store($fingerprint, true);
-            return true;
+            return ha_writer_peer_state($fingerprint, $state['pending']);
         }
         if ($client->methodNotFound()) {
-            // Mixed-version rolling upgrades retain the old safety contract:
-            // a legacy peer cannot promise event-driven invalidation.
             $legacy = new SimpleXMLRPC_Client("https://{$host}:{$port}/xmlrpc.php", 1);
             $legacy->setCredentials($ha['username'], $ha['password']);
-            if ($legacy->query('opnsense.hasync_pending', is_file(HA_LOCAL_QUEUE))) {
-                if ($legacy->getResponse() === true) {
-                    // No cache exists for a legacy peer; do not recursively
-                    // lock the writer guard while scheduling reconciliation.
-                    ha_request_wake(false);
-                }
-                return $legacy->getResponse() === false;
+            if (!$legacy->query('opnsense.hasync_pending', is_file(HA_LOCAL_QUEUE))) {
+                // The first request connected. A second failure is ambiguous.
+                return false;
             }
-            return $legacy->peerUnreachable();
+            $pending = $legacy->getResponse();
+            return is_bool($pending) && ha_writer_peer_state($fingerprint, $pending, true);
         }
-        // A powered-off peer cannot emit events until it rejoins. Its startup
-        // request/notification, a CARP transition or a local change ends this
-        // single-node epoch. Never treat a slow *connected* peer as offline.
-        if ($client->peerUnreachable()) {
-            ha_writer_cache_store($fingerprint, true);
+        if ($client->peerUnreachable() && !ha_peer_pending()) {
+            ha_writer_cache_store($fingerprint, true, HA_OFFLINE_RECHECK);
             return true;
         }
         return false;

@@ -7,18 +7,13 @@ case "${1-}" in
     *) exit 0 ;;
 esac
 # Inspect under the same lock as PHP so an in-flight handshake cannot
-# republish the old decision after the event. JSON has no trailing newline.
+# republish the old decision after the event.
 # The child shell expands its own positional parameters.
 # shellcheck disable=SC2016
 exec /usr/bin/lockf -k "$cache.lock" /bin/sh -c '
     # Remove stale authority before trying to publish the next epoch. If
     # the epoch write fails, the old cache must never remain authoritative.
-    if [ -f "$1" ]; then
-        IFS= read -r record < "$1" || :
-        case "$record" in
-            *":$2:"*) /bin/rm -f "$1" ;;
-        esac
-    fi
+    /bin/rm -f "$1.$2" || exit 1
     # A quick MASTER/BACKUP/MASTER may return to the same config fingerprint.
     # The local epoch forces a fresh, one-shot peer handshake for this VHID.
     epoch="/var/run/hasync_writer_epoch.$2"

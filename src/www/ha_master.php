@@ -43,8 +43,12 @@ if (!is_string($instance) || !ha_valid_instance($instance)) {
 if (!ha_listener_master($instance)) {
     // The CARP script may still be queued behind other service hooks.
     // Revoke this listener as soon as the kernel reports a loss of ownership.
-    if (str_contains((string)@file_get_contents(HA_WRITER_CACHE), ':' . $instance . ':')) {
-        ha_writer_invalidate();
+    if (is_file(HA_WRITER_CACHE . '.' . $instance)) {
+        $lock = @fopen(HA_WRITER_CACHE . '.lock', 'c');
+        if ($lock && flock($lock, LOCK_EX)) {
+            @unlink(HA_WRITER_CACHE . '.' . $instance);
+            fclose($lock);
+        }
     }
     exit;
 }
@@ -57,12 +61,8 @@ if ($ready === null) {
     require_once 'config.inc';
     require_once 'XMLRPC_Client.inc';
     $ready = ha_writer_current($config, $fingerprint);
-    // Peer validation can span a role change or start of maintenance.
-    if ($ready && (!ha_listener_master($instance) || ha_writer_fingerprint($instance) !== $fingerprint)) {
-        ha_writer_invalidate();
-        exit;
-    }
 }
-if ($ready) {
+if ($ready && ha_listener_master($instance) && ha_writer_fingerprint($instance) === $fingerprint &&
+    (!empty($GLOBALS['ha_legacy_confirmed']) || ha_writer_cached($fingerprint) === true)) {
     http_response_code(200);
 }

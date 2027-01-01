@@ -2,9 +2,14 @@
 $cache = sys_get_temp_dir() . '/ha-writer-test-' . getmypid() . '.json';
 $config_file = sys_get_temp_dir() . '/ha-writer-config-test-' . getmypid() . '.xml';
 define('HA_WRITER_CACHE', $cache);
+define('HA_WRITER_PENDING', $cache . '.pending');
 define('HA_WRITER_EPOCH', $cache . '.epoch');
 register_shutdown_function(static function () use ($cache, $config_file) {
     @unlink($cache);
+    @unlink(HA_WRITER_PENDING);
+    foreach (glob($cache . '.vlan*') ?: [] as $file) {
+        @unlink($file);
+    }
     @unlink($cache . '.lock');
     @unlink($cache . '.epoch');
     @unlink($cache . '.epoch.vlan2821-104');
@@ -141,6 +146,8 @@ SimpleXMLRPC_Client::$pending = 'Authentication failed';
 assert(!ha_writer_current($cfg, 'auth-epoch'));
 assert(ha_writer_cached('auth-epoch') === null); // Reject malformed typed status.
 SimpleXMLRPC_Client::$pending = false;
+// A confirmed empty peer queue is the only way to clear a pending fence.
+assert(ha_writer_current($cfg, 'confirmed-empty'));
 SimpleXMLRPC_Client::$failure = CURLE_COULDNT_CONNECT;
 $before = SimpleXMLRPC_Client::$queries;
 assert(ha_writer_current($cfg, 'offline-epoch'));
@@ -172,6 +179,7 @@ assert(ha_writer_cached('legacy-peer') === null);
 SimpleXMLRPC_Client::$pending = true;
 assert(!ha_writer_current($cfg, 'legacy-peer'));
 assert(TestBackend::$requests === 2);
+assert(ha_peer_pending());
 assert(ha_writer_cached('legacy-peer') === null);
 
 // Rolling upgrade complete: an authenticated event-capable peer earns a lease.
@@ -189,4 +197,32 @@ assert(!ha_writer_current($cfg, 'bad-version'));
 assert(ha_writer_cached('bad-version') === null);
 file_put_contents($cache, '{invalid');
 assert(ha_writer_cached('bad-version') === null);
+SimpleXMLRPC_Client::$bad_version = false;
+ha_writer_invalidate();
+SimpleXMLRPC_Client::$failure = CURLE_COULDNT_CONNECT;
+assert(ha_writer_current($cfg, $fp));
+$path = ha_writer_path($fp);
+$record = json_decode(file_get_contents($path), true);
+assert($record['expires'] > time() && $record['expires'] <= time() + HA_OFFLINE_RECHECK);
+$record['expires'] = time() - 1;
+file_put_contents($path, json_encode($record));
+SimpleXMLRPC_Client::$failure = 0;
+SimpleXMLRPC_Client::$pending = true;
+assert(!ha_writer_current($cfg, $fp));
+assert(ha_peer_pending());
+$record = json_decode(file_get_contents($path), true);
+assert(!$record['ready'] && $record['expires'] > time());
+SimpleXMLRPC_Client::$failure = CURLE_COULDNT_CONNECT;
+assert(!ha_writer_current($cfg, 'other-epoch'));
+SimpleXMLRPC_Client::$failure = 0;
+SimpleXMLRPC_Client::$pending = false;
+$record['expires'] = time() - 1;
+file_put_contents($path, json_encode($record));
+assert(ha_writer_current($cfg, $fp));
+assert(!ha_peer_pending());
+$another = ha_writer_fingerprint('vlan3804-101', $config_file);
+assert(ha_writer_current($cfg, $another));
+assert(ha_writer_cached($fp) && ha_writer_cached($another));
+ha_writer_invalidate();
+assert(ha_writer_cached($fp) === null && ha_writer_cached($another) === null);
 echo "CARP writer tests passed\n";
