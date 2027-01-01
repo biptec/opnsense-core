@@ -84,6 +84,35 @@ function ha_writer_fingerprint(string $instance, string $config_path = '/conf/co
     return hash('xxh128', $xml) . ':' . $instance . ':' . (int)is_file(HA_LOCAL_QUEUE);
 }
 
+/**
+ * The generation is part of the authority, not a TTL. The global epoch is
+ * advanced on authenticated peer invalidation and the listener-specific epoch
+ * on a CARP event. Both are atomically renamed under the writer lock.
+ */
+function ha_writer_epoch(string $fingerprint): ?string
+{
+    $parts = explode(':', $fingerprint);
+    $instance = $parts[1] ?? '';
+    $paths = [HA_WRITER_EPOCH];
+    if (ha_valid_instance($instance)) {
+        $paths[] = HA_WRITER_EPOCH . '.' . $instance;
+    }
+    $epochs = [];
+    foreach ($paths as $path) {
+        clearstatcache(true, $path);
+        if (!is_file($path)) {
+            $epochs[] = 'initial';
+            continue;
+        }
+        $data = @file_get_contents($path);
+        if (!is_string($data) || !preg_match('/^[a-zA-Z0-9]{1,128}\n?$/D', $data)) {
+            return null;
+        }
+        $epochs[] = trim($data);
+    }
+    return implode(':', $epochs);
+}
+
 /** Only an event or a genuinely changed local state can revoke a ready cache. */
 function ha_writer_cached(string $fingerprint): ?bool
 {
@@ -96,6 +125,10 @@ function ha_writer_cached(string $fingerprint): ?bool
         !isset($record['ready']) || !is_bool($record['ready'])) {
         return null;
     }
+    $epoch = ha_writer_epoch($fingerprint);
+    if ($epoch === null || ($record['epoch'] ?? null) !== $epoch) {
+        return null;
+    }
     return $record['ready'];
 }
 
@@ -106,7 +139,11 @@ function ha_writer_cache_store(string $fingerprint, bool $ready): void
         return;
     }
     try {
-        $payload = json_encode(['fingerprint' => $fingerprint, 'ready' => $ready], JSON_THROW_ON_ERROR);
+        $epoch = ha_writer_epoch($fingerprint);
+        if ($epoch === null) {
+            return;
+        }
+        $payload = json_encode(['fingerprint' => $fingerprint, 'ready' => $ready, 'epoch' => $epoch], JSON_THROW_ON_ERROR);
         if (@chmod($temporary, 0600) &&
             @file_put_contents($temporary, $payload, LOCK_EX) === strlen($payload)) {
             @rename($temporary, HA_WRITER_CACHE);
