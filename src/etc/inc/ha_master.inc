@@ -191,10 +191,7 @@ function ha_writer_peer_state(string $fingerprint, bool $pending, bool $legacy =
 {
     if ($pending) {
         if (!ha_peer_pending()) {
-            ha_writer_revoke_all();
-            if (!@touch(HA_WRITER_PENDING)) {
-                syslog(LOG_ERR, 'Cannot persist HA peer pending fence');
-            }
+            ha_writer_revoke_all(true);
         }
         if (!$legacy) {
             ha_writer_cache_store($fingerprint, false, HA_PENDING_RECHECK);

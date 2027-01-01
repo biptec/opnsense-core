@@ -190,7 +190,19 @@ assert(ha_writer_cached('legacy-peer') === true);
 $before = SimpleXMLRPC_Client::$queries;
 assert(ha_writer_current($cfg, 'legacy-peer'));
 assert(SimpleXMLRPC_Client::$queries === $before);
-ha_writer_invalidate(); // New peer queue/rejoin notification.
+// The authenticated notification may be the last thing we receive before
+// the link goes down. Do not issue an offline lease in the replay window.
+ha_request_wake();
+assert(ha_peer_pending());
+assert(ha_writer_cached('legacy-peer') === null);
+SimpleXMLRPC_Client::$failure = CURLE_COULDNT_CONNECT;
+assert(!ha_writer_current($cfg, 'notify-then-offline'));
+ha_writer_invalidate(); // A CARP change cannot resolve the peer snapshot.
+assert(ha_peer_pending());
+SimpleXMLRPC_Client::$failure = 0;
+assert(ha_writer_current($cfg, 'reconnected'));
+assert(!ha_peer_pending());
+ha_writer_invalidate();
 
 SimpleXMLRPC_Client::$bad_version = true;
 assert(!ha_writer_current($cfg, 'bad-version'));

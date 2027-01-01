@@ -22,8 +22,13 @@ if (!defined('HA_WRITER_PENDING')) {
     define('HA_WRITER_PENDING', '/var/db/hasync_peer_pending');
 }
 
-function ha_writer_revoke_all(): void
+function ha_writer_revoke_all(bool $pending = false): void
 {
+    // Do this under the same lock as publication. If the peer disappears
+    // before request_sync runs, TCP failure cannot grant offline authority.
+    if ($pending && !@touch(HA_WRITER_PENDING)) {
+        syslog(LOG_ERR, 'Cannot persist HA peer pending fence');
+    }
     ha_writer_advance_epoch();
     @unlink(HA_WRITER_CACHE);
     foreach (glob(HA_WRITER_CACHE . '.vlan*-*') ?: [] as $path) {
@@ -52,7 +57,7 @@ function ha_writer_advance_epoch(): void
 }
 
 /** Discard cached writer authority after a CARP or authenticated peer event. */
-function ha_writer_invalidate(): void
+function ha_writer_invalidate(bool $pending = false): void
 {
     // Serialize peer notifications with in-flight writer validation. Without
     // this lock a notification can race with a late, stale cache write.
@@ -60,7 +65,7 @@ function ha_writer_invalidate(): void
     if ($lock !== false && flock($lock, LOCK_EX)) {
         try {
             clearstatcache(true, HA_WRITER_CACHE);
-            ha_writer_revoke_all();
+            ha_writer_revoke_all($pending);
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
@@ -71,7 +76,7 @@ function ha_writer_invalidate(): void
         fclose($lock);
     }
     clearstatcache(true, HA_WRITER_CACHE);
-    ha_writer_revoke_all();
+    ha_writer_revoke_all($pending);
 }
 
 function ha_request_peer(array $ha): string
@@ -242,7 +247,7 @@ function ha_request_receive(string $mode): array
 function ha_request_wake(bool $invalidate = true): void
 {
     if ($invalidate) {
-        ha_writer_invalidate();
+        ha_writer_invalidate(true);
     }
     if (!is_file(HA_LOCAL_QUEUE) && (!is_file(HA_RECEIVER_STAGE) || ha_request_waiting())) {
         (new Backend())->configdpRun('system ha exec', ['request_sync', 'pending', ''], true);
