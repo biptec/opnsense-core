@@ -403,6 +403,11 @@ function filter_configure_xmlrpc($syncitems = null)
         throw new InvalidArgumentException('selective XMLRPC filter configure expects a sync item list');
     }
     $syncitems = array_values(array_unique(array_filter(array_map('trim', $syncitems))));
+    if ($syncitems === ['aliases']) {
+        // filter_configure() dispatches the same action but discards its result.
+        // Old senders ignore this acknowledgement and keep their service pass.
+        return ['pf_reload' => trim(configd_run('filter reload')) === 'OK' ? 'ok' : 'failed'];
+    }
     if (array_intersect($syncitems, ['virtualip', 'rules', 'staticroutes', 'aliases'])) {
         filter_configure();
     }

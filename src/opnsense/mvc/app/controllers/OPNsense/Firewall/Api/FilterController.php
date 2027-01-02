@@ -235,6 +235,32 @@ class FilterController extends FilterBaseController
         );
     }
 
+    /**
+     * Return the same MVC field maps as getRule, from a single Filter model.
+     * Check the revision before building that model. Option lists also depend
+     * on configuration outside the rules subtree (interfaces, aliases, etc.).
+     */
+    public function getRulesAction($revision = null)
+    {
+        $config = Config::getInstance()->object();
+        $current = hash('sha256', $config->asXML());
+        if ($revision === $current) {
+            return ['revision' => $current, 'unchanged' => true];
+        }
+
+        $rules = $this->getModel()->rules->rule;
+        // Bound the expanded option maps on small appliances. A large ruleset
+        // must use getRule, never a partial inventory.
+        if ($rules->count() > 256) {
+            return ['individual' => true];
+        }
+        $rows = [];
+        foreach ($rules->iterateItems() as $uuid => $node) {
+            $rows[] = ['uuid' => $uuid, 'rule' => $node->getNodes()];
+        }
+        return ['revision' => $current, 'total' => count($rows), 'rows' => $rows];
+    }
+
     public function delRuleAction($uuid)
     {
         return $this->delBase("rules.rule", $uuid);

@@ -317,6 +317,21 @@ function ha_sync_sections(array $selected_syncitems): array
     return array_values(array_unique($sections));
 }
 
+/**
+ * A legacy true response confirms the XMLRPC call only. Keep the service
+ * restart unless the peer explicitly confirmed that configd completed.
+ */
+function ha_sync_alias_pf_reloaded(array $phase, $response): bool
+{
+    if (array_keys($phase) !== ['aliases'] || $response === true) {
+        return false;
+    }
+    if (!is_array($response) || ($response['pf_reload'] ?? null) !== 'ok') {
+        throw new RuntimeException('HA alias filter reload was not acknowledged');
+    }
+    return empty($phase['aliases']['sync_finalize']) && ($phase['aliases']['services'] ?? []) === ['pf'];
+}
+
 function ha_sync_restart_services($client, ?array $services_to_restart): void
 {
     if ($services_to_restart !== null) {
@@ -524,6 +539,7 @@ if (!empty($config['hasync'])) {
             ha_sync_callback($sync_item, 'sync_prepare');
         }
 
+        $alias_pf_reloaded = false;
         $sections = ha_sync_sections($phase_syncitems);
         if (count($sections) > 0) {
             carp_sync_xml($synchronizeto, $username, $hasync['password'], $sections, $enable_debug);
@@ -546,6 +562,9 @@ if (!empty($config['hasync'])) {
                 log_msg("An authentication failure occurred while trying to access {$url}.", LOG_ERR);
                 exit;
             }
+            if ($requested_syncitems !== null) {
+                $alias_pf_reloaded = ha_sync_alias_pf_reloaded($phase_syncitems, $response);
+            }
         }
 
         foreach ($phase_syncitems as $sync_item) {
@@ -563,7 +582,15 @@ if (!empty($config['hasync'])) {
             foreach ($phase_syncitems as $sync_item) {
                 $services_to_restart = array_merge($services_to_restart, $sync_item['services'] ?? []);
             }
-            ha_sync_restart_services($client, $services_to_restart);
+            if ($alias_pf_reloaded) {
+                // Preserve the template pass. Only the duplicate PF restart is redundant.
+                if (!$client->query('opnsense.configd_reload_all_templates', []) ||
+                    ($client->getResponse()['status'] ?? null) !== 'done') {
+                    throw new RuntimeException('HA alias template refresh failed');
+                }
+            } else {
+                ha_sync_restart_services($client, $services_to_restart);
+            }
         }
     }
 
